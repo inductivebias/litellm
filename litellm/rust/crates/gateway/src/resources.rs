@@ -1,7 +1,8 @@
 use std::sync::Arc;
 
 use litellm_auth::AuthServices;
-use litellm_auth_aws::{WebIdentityTokenFuture, WebIdentityTokenSource};
+// Disabled: AWS identity federation. Marker: https://disabled.invalid/aws-auth
+// use litellm_auth_aws::{WebIdentityTokenFuture, WebIdentityTokenSource};
 use litellm_config::Config;
 use litellm_config_load::{ConfigEnvironment, environment_values};
 use litellm_env::{Lookup, ProcessEnvironment};
@@ -32,15 +33,13 @@ impl Resources {
 
     /// The resources of `config` over `process` as the process environment.
     ///
-    /// Provider auth resolves an `oidc/` AWS web identity token, for Bedrock and for Claude on
-    /// Vertex AI's AWS federation, through the secrets of this first config, as Python's
-    /// `get_secret` does. Like the client pool, it lives as long as the process.
+    /// The restricted client pool lives as long as the process. AWS and Vertex identity
+    /// federation are not registered in this host.
     pub fn over(config: &Config, process: Arc<dyn Lookup + Send + Sync>) -> Result<Self, Error> {
-        let pool = Arc::new(HttpClientPool::new(Arc::new(PublicDnsResolver)));
+        let pool = Arc::new(HttpClientPool::restricted(Arc::new(PublicDnsResolver)));
         let unauthenticated = Self::sharing(config, process, CoreResources::new(pool.clone()))?;
-        let auth = AuthServices::with_web_identity_tokens(Arc::new(SecretWebIdentityTokens(
-            unauthenticated.secrets.clone(),
-        )));
+        // AWS/Vertex federation is disabled. Only direct provider credentials are accepted.
+        let auth = AuthServices::default();
         Ok(Self {
             core: CoreResources {
                 pool,
@@ -57,14 +56,16 @@ impl Resources {
         process: Arc<dyn Lookup + Send + Sync>,
         core: CoreResources,
     ) -> Result<Self, Error> {
+        crate::restrictions::validate(config)?;
         let environment: Arc<dyn Lookup + Send + Sync> = Arc::new(ConfigEnvironment::new(
             environment_values(&config.environment_variables)?,
             process,
         ));
+        crate::restrictions::environment(&*environment)?;
         let lookup = |name: &str| environment.get(name);
         let settings = &config.litellm_settings;
         let http_settings = HttpSettings::from_layers([
-            HttpSettingsLayer::from_environment(&lookup),
+            crate::restrictions::http_environment(&lookup),
             HttpSettingsLayer {
                 ssl_verify: settings.ssl_verify.as_ref().map(|value| match value {
                     litellm_config::Spelled::Value(true) => SslVerify::Enabled,
@@ -96,8 +97,10 @@ impl Resources {
 
 /// An AWS web identity token reference read as Python's `get_secret` reads it, so an `oidc/`
 /// reference names the token's source rather than the token.
+#[cfg(any())]
 struct SecretWebIdentityTokens(Arc<SecretResolver>);
 
+#[cfg(any())]
 impl std::fmt::Debug for SecretWebIdentityTokens {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -106,6 +109,7 @@ impl std::fmt::Debug for SecretWebIdentityTokens {
     }
 }
 
+#[cfg(any())]
 impl WebIdentityTokenSource for SecretWebIdentityTokens {
     fn web_identity_token<'a>(&'a self, reference: &'a str) -> WebIdentityTokenFuture<'a> {
         Box::pin(async move {
@@ -117,7 +121,7 @@ impl WebIdentityTokenSource for SecretWebIdentityTokens {
     }
 }
 
-#[cfg(test)]
+#[cfg(any())] // AWS federation is disabled in this fork.
 mod tests {
     use litellm_config::Config;
     use litellm_env::Lookup;

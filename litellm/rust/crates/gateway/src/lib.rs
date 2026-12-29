@@ -2,13 +2,15 @@ mod admit;
 mod boot;
 mod callbacks;
 mod config_sync;
-mod cost_map;
+// Disabled: remote pricing/catalog integration. Marker: https://disabled.invalid/model-catalog
+// mod cost_map;
 mod db;
 mod error;
 mod gateway_requests;
 mod health;
 pub mod host;
-mod license;
+// Disabled: external license service. Marker: https://disabled.invalid/license
+// mod license;
 mod live;
 mod mcp_servers;
 pub mod middleware;
@@ -17,6 +19,7 @@ mod prompt_estimate;
 mod redis;
 mod reload;
 mod resources;
+pub mod restrictions;
 mod services;
 mod state;
 mod stored;
@@ -35,7 +38,7 @@ pub use callbacks::{
     spend_log::{SpendLog, SpendLogs},
     standard_logging,
 };
-pub use cost_map::CostMapRefresh;
+// pub use cost_map::CostMapRefresh;
 pub use error::Error;
 pub use gateway_requests::{Category, GatewayRequests};
 pub use host::auth::JwtIo;
@@ -61,8 +64,7 @@ use litellm_cost::adjust::{CostConfig, Discounts};
 use litellm_env::{Lookup, ProcessEnvironment};
 use litellm_gateway_inference::RoutingCache;
 use litellm_http::{
-    ClientVariant, HttpClientPool, HttpSettings, HttpSettingsLayer, Resolution,
-    media::PublicDnsResolver,
+    ClientVariant, HttpClientPool, HttpSettings, Resolution, media::PublicDnsResolver,
 };
 use litellm_model_catalog::{BUNDLED_REGISTRY, Catalog};
 use litellm_redis_store::{Remote, active_teams::ActiveTeams, rate_limits::RateLimits};
@@ -74,9 +76,10 @@ use crate::services::ProviderCalls;
 /// The config at `path`, its `os.environ/` references read from the process environment, with
 /// the config the proxy stores in its database layered in when `store_model_in_db` is on.
 pub async fn load_config(path: impl AsRef<Path>) -> Result<Loaded, Error> {
-    let pool = HttpClientPool::new(Arc::new(PublicDnsResolver));
+    restrictions::environment(&ProcessEnvironment)?;
+    let pool = HttpClientPool::restricted(Arc::new(PublicDnsResolver));
     let lookup = |name: &str| std::env::var(name).ok();
-    let settings = HttpSettings::from_layers([HttpSettingsLayer::from_environment(&lookup)]);
+    let settings = HttpSettings::from_layers([restrictions::http_environment(&lookup)]);
     let client = pool.client(&Resolution::from(&settings).config, ClientVariant::Provider)?;
     Box::pin(stored::load(
         path.as_ref(),
@@ -156,7 +159,7 @@ pub(crate) async fn inference_over(
     redis: &RedisClients,
     counters: Arc<RateLimits>,
     spend_log: Option<&SpendLog>,
-    flushes: &FlushSupervisor,
+    _flushes: &FlushSupervisor,
     metrics: Option<&Arc<Metrics>>,
     services: Option<Arc<Services>>,
 ) -> Result<Inference, Error> {
@@ -176,7 +179,8 @@ pub(crate) async fn inference_over(
         ModelCapacity::new(read, counters, active, router.clone())
     });
     let budget_check = spend_log.map(|spend_log| spend_log.budget_check(free));
-    let s3_log = callbacks::s3_log::build(config, resources, variables, flushes).await?;
+    // Disabled: S3 logging. Marker: https://disabled.invalid/s3-log
+    // let s3_log = callbacks::s3_log::build(config, resources, variables, _flushes).await?;
     let configured = in_config_order(
         config,
         model_capacity
@@ -187,7 +191,7 @@ pub(crate) async fn inference_over(
                     capacity.to_registered(),
                 )
             })
-            .chain(s3_log.map(|s3_log| (litellm_callbacks_s3_log::NAME, s3_log)))
+            // .chain(s3_log.map(|s3_log| (litellm_callbacks_s3_log::NAME, s3_log)))
             .chain(
                 metrics
                     .filter(|_| {

@@ -151,13 +151,13 @@ impl Client {
             changed.as_mut().enable();
             let Some(since) = connection.reading_since(sent) else {
                 tokio::select! {
-                    response = &mut response => return response.map_err(Error::from),
+                    response = &mut response => return response,
                     () = &mut changed => continue,
                 }
             };
             tokio::select! {
                 response = tokio::time::timeout_at(since + phases.read, &mut response) => {
-                    return response.map_err(Error::read_timeout)?.map_err(Error::from);
+                    return response.map_err(Error::read_timeout)?;
                 }
                 () = &mut changed => {}
             }

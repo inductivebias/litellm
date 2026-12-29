@@ -17,8 +17,8 @@ use axum::{
 use litellm_config::{Config, Environment};
 use litellm_env::Lookup;
 use litellm_gateway::{
-    Admit, AppState, Companion, CostMapRefresh, Live, Loaded, Poller, PythonEnforced, Refused,
-    Resources, Served, Source, StoredConfig, middleware::InFlight,
+    Admit, AppState, Companion, Live, Loaded, Poller, PythonEnforced, Refused, Resources, Served,
+    Source, StoredConfig, middleware::InFlight,
 };
 use litellm_tracing::{KeyLength, Level, Logger, Metadata, Record, Scrubbed, Sink};
 use serde_json::json;
@@ -58,6 +58,11 @@ impl Sink for StderrSink {
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn Error>> {
     litellm_gateway::install_crypto_provider();
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--print-egress-policy"))
+    {
+        println!("{}", litellm_http::egress::manifest());
+        return Ok(());
+    }
     let process = Process::from_env(std::env::vars_os())?;
     let scrubbed = Scrubbed::new(
         StderrSink {
@@ -109,7 +114,7 @@ async fn standalone(
     } = litellm_gateway::load_config(settings.litellm_config).await?;
     let (state, admit) = alone_state(&config, environment, stored).await?;
     scrub_at_the_configs_key_length(key_length, &*state.environment);
-    refresh_cost_map(environment, &state, &config).await?;
+    // Disabled: remote pricing refresh. Marker: https://disabled.invalid/model-catalog
     let in_flight = InFlight::new();
     let live = Arc::new(Live::new(build_served(
         state,
@@ -282,7 +287,7 @@ async fn in_front_of_python(
     scrub_at_the_configs_key_length(key_length, &*state.environment);
     if admit.is_some() {
         PythonEnforced::log_delegated(&config);
-        refresh_cost_map(environment, &state, &config).await?;
+        // Disabled: remote pricing refresh. Marker: https://disabled.invalid/model-catalog
     }
     let in_flight = InFlight::new();
     let live = Arc::new(Live::new(build_served(
@@ -385,6 +390,7 @@ fn build_served(
 
 /// Installs a local cost map file before serving, and a remote one in the background once it is
 /// read, as Python's import does.
+#[cfg(any())] // Disabled external integration.
 async fn refresh_cost_map(
     environment: &Environment,
     state: &AppState,

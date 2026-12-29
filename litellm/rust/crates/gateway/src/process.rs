@@ -15,6 +15,10 @@ pub(super) struct Process {
 pub(super) enum Mode {
     /// The Python supervisor set `LITELLM_FORWARD_UPSTREAM` and started the gateway in front of
     /// its proxy. `HOST` and `PORT` are Python's here and are never read.
+    #[allow(
+        dead_code,
+        reason = "retained reference for the disabled Python forwarding mode"
+    )]
     InFrontOfPython(litellm_gateway_forward::Settings),
     Standalone(Standalone),
 }
@@ -45,7 +49,11 @@ impl Process {
         let environment: Environment = from_vars(&variables)?;
         let log: LogSettings = from_vars(&variables)?;
         let mode = match litellm_gateway_forward::Settings::from_vars(variables.iter().cloned())? {
-            Some(forward) => Mode::InFrontOfPython(forward),
+            // Disabled: forwarding rejected calls could bypass the Rust policy.
+            // Some(forward) => Mode::InFrontOfPython(forward),
+            Some(_) => {
+                return Err(litellm_gateway::Error::Restricted("Python forwarding mode").into());
+            }
             None => Mode::Standalone(from_vars(&variables)?),
         };
         Ok(Self {
@@ -166,44 +174,10 @@ mod tests {
     }
 
     #[rstest]
-    fn the_forward_upstream_puts_the_gateway_in_front_of_python_without_reading_its_port() {
-        let process = process(&[
-            ("LITELLM_FORWARD_UPSTREAM", "http://127.0.0.1:53211"),
-            ("LITELLM_FORWARD_HOST", "0.0.0.0"),
-            ("LITELLM_FORWARD_PORT", "4000"),
-            ("LITELLM_FORWARD_UPSTREAM_KEEPALIVE", "2"),
-            ("LITELLM_FORWARD_SHUTDOWN_DRAIN", "40"),
-            ("LITELLM_FORWARD_CONFIG", ""),
-            ("PORT", "pythons-own"),
-            ("RUST_LOG", "debug"),
-        ])
-        .unwrap();
-
-        assert!(matches!(process.mode, Mode::InFrontOfPython(_)));
-        assert_eq!(process.log_level, Level::DEBUG);
-    }
-
-    #[rstest]
-    #[case::words("soon", None)]
-    #[case::blank("", None)]
-    #[case::number("40", Some(40))]
-    fn in_front_of_python_a_timeout_python_tolerates_does_not_fail_startup(
-        #[case] raw: &str,
-        #[case] expected: Option<u64>,
-    ) {
-        let process = process(&[
-            ("LITELLM_FORWARD_UPSTREAM", "http://127.0.0.1:53211"),
-            ("LITELLM_FORWARD_HOST", "0.0.0.0"),
-            ("LITELLM_FORWARD_PORT", "4000"),
-            ("LITELLM_FORWARD_UPSTREAM_KEEPALIVE", "2"),
-            ("LITELLM_FORWARD_SHUTDOWN_DRAIN", "40"),
-            ("LITELLM_FORWARD_CONFIG", ""),
-            ("NON_LLM_CONNECTION_TIMEOUT", raw),
-        ])
-        .unwrap();
-
-        assert!(matches!(process.mode, Mode::InFrontOfPython(_)));
-        assert_eq!(process.environment.non_llm_connection_timeout, expected);
+    #[case::local("http://127.0.0.1:53211")]
+    #[case::external("https://disabled.invalid")]
+    fn forwarding_is_rejected_before_serving(#[case] target: &str) {
+        assert!(process(&[("LITELLM_FORWARD_UPSTREAM", target)]).is_err());
     }
 
     #[rstest]

@@ -931,7 +931,7 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn a_flag_set_through_the_ui_is_a_change_and_sends_requests_to_python() {
+    async fn a_provider_auth_header_override_in_the_ui_cannot_replace_the_served_config() {
         let (live, mut reading) = booted(&serving(&[("a", "key-1")])).await;
         let now = Rows {
             ui_settings: Ok(Some(FORWARD_HEADERS)),
@@ -952,13 +952,13 @@ mod tests {
                 &["ui_settings.forward_llm_provider_auth_headers"]
             )
         );
-        assert_eq!(reloaded, Reloaded::Swapped);
-        assert_eq!(refused_for(&live, "a").await, Some("settings"));
+        assert_eq!(reloaded, Reloaded::Unbuilt);
+        assert_eq!(refused_for(&live, "a").await, None);
     }
 
     #[rstest]
     #[tokio::test]
-    async fn forwarding_client_headers_turned_on_through_the_ui_stays_served() {
+    async fn forwarding_client_headers_cannot_be_enabled_through_a_ui_reload() {
         let (live, mut reading) = booted(&serving(&[("a", "key-1")])).await;
         let now = Rows {
             ui_settings: Ok(Some(r#"{"forward_client_headers_to_llm_api": true}"#)),
@@ -969,7 +969,7 @@ mod tests {
 
         assert_eq!(
             (reloaded, refused_for(&live, "a").await),
-            (Reloaded::Swapped, None)
+            (Reloaded::Unbuilt, None)
         );
     }
 
@@ -1002,7 +1002,7 @@ mod tests {
     #[tokio::test]
     async fn a_ui_settings_read_that_fails_keeps_the_flags_served() {
         let booted_rows = Rows {
-            ui_settings: Ok(Some(FORWARD_HEADERS)),
+            ui_settings: Ok(Some(r#"{"forward_client_headers_to_llm_api": false}"#)),
             ..serving(&[("a", "key-1")])
         };
         let (live, mut reading) = booted(&booted_rows).await;
@@ -1014,7 +1014,7 @@ mod tests {
         let reloaded = reading.reload(&now, &live, &rebuild).await;
 
         assert_eq!(reloaded, Reloaded::Unchanged);
-        assert_eq!(refused_for(&live, "a").await, Some("settings"));
+        assert_eq!(refused_for(&live, "a").await, None);
     }
 
     #[rstest]

@@ -93,8 +93,7 @@ pub async fn insert_compressed_rows(
         .header("Content-Encoding", "gzip")
         .body(body)
         .send()
-        .await
-        .map_err(litellm_http::Error::from)?;
+        .await?;
     if !response.status().is_success() {
         return Err(Error::InsertFailed(response.status().as_u16()));
     }

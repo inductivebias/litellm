@@ -340,11 +340,7 @@ mod tests {
         true,
         Some("general_settings.allowed_ips")
     )]
-    #[case::s3_v2_logging_the_requester(
-        "litellm_settings:\n  callbacks: [s3_v2]\n",
-        true,
-        Some("litellm_settings.callbacks")
-    )]
+    #[case::s3_v2_is_disabled("litellm_settings:\n  callbacks: [s3_v2]\n", true, None)]
     #[case::s3_v2_without_the_header("litellm_settings:\n  callbacks: [s3_v2]\n", false, None)]
     #[case::s3_v2_reading_the_header_itself(
         "general_settings:\n  use_x_forwarded_for: true\nlitellm_settings:\n  callbacks: [s3_v2]\n",

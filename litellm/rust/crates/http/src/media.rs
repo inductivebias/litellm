@@ -218,10 +218,7 @@ impl MediaFetcher {
         request: reqwest::Request,
     ) -> Result<reqwest::Response, Error> {
         let client = self.checked_client(request.url(), false).await?;
-        Ok(client
-            .execute(request)
-            .await
-            .map_err(reqwest::Error::without_url)?)
+        client.execute(request).await
     }
 
     async fn client_for(&self, url: &Url) -> Result<&Client, Error> {

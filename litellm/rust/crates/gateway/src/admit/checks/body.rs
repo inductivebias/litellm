@@ -42,6 +42,11 @@ pub(in crate::admit) fn fields(_: &Admit, fields: &Map<String, Value>) -> Option
     .into_iter()
     .find(|(_, found)| *found)
     .map(|(over, _)| Reason::new(Refused::Body, over))
+    .or_else(|| {
+        crate::restrictions::request(fields)
+            .err()
+            .map(|_| Reason::new(Refused::Body, "restricted_request"))
+    })
 }
 
 /// The proxy's MCP gateway and the advisor are tools the proxy answers itself.
@@ -92,8 +97,14 @@ mod tests {
     #[rstest]
     #[case::a_user_id(r#","metadata":{"user_id":"user_1_account__session_2"}"#)]
     #[case::empty_metadata(r#","metadata":{}"#)]
-    #[case::a_tool_the_provider_runs(
-        r#","tools":[{"name":"get_weather","input_schema":{"type":"object"}},{"type":"web_search_20250305","name":"web_search"}]"#
+    #[case::a_custom_tool(r#","tools":[{"name":"get_weather","input_schema":{"type":"object"}}]"#)]
+    fn a_body_of_messages_params_is_kept(#[case] rest: &str) {
+        assert_eq!(named_with(rest), None);
+    }
+
+    #[rstest]
+    #[case::a_provider_hosted_tool(
+        r#","tools":[{"type":"web_search_20250305","name":"web_search"}]"#
     )]
     #[case::a_container_by_id(r#","container":"container_1""#)]
     #[case::safeguards_the_provider_answers(
@@ -103,8 +114,8 @@ mod tests {
     #[case::the_requests_messages_settings(
         r#","drop_params":"yes","additional_drop_params":["metadata.user_id"]"#
     )]
-    fn a_body_of_messages_params_is_kept(#[case] rest: &str) {
-        assert_eq!(named_with(rest), None);
+    fn unapproved_provider_features_are_rejected(#[case] rest: &str) {
+        assert_eq!(named_with(rest).as_deref(), Some("restricted_request"));
     }
 
     #[rstest]

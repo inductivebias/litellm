@@ -749,11 +749,7 @@ async fn upload_document(
         },
         Some(connection.timeout),
     )?;
-    let grant_response = client
-        .polling_http()
-        .execute(grant_request)
-        .await
-        .map_err(litellm_http::Error::from)?;
+    let grant_response = client.polling_http().execute(grant_request).await?;
     let grant = decode_response::<UploadGrant>(
         &read_bytes(grant_response, connection.max_response_bytes, headers).await?,
         false,
@@ -782,14 +778,10 @@ async fn upload_document(
         .multipart(form)
         .timeout(connection.timeout)
         .build()
-        .map_err(|error| litellm_http::Error::from(error.without_url()))?;
+        .map_err(litellm_http::Error::from)?;
     // The upload URL can carry a signature, so transport errors leave it out.
     let response = match route {
-        UploadRoute::ApiBase => client
-            .polling_http()
-            .execute(upload)
-            .await
-            .map_err(|error| litellm_http::Error::from(error.without_url()))?,
+        UploadRoute::ApiBase => client.polling_http().execute(upload).await?,
         UploadRoute::Checked => client
             .document_fetcher()
             .execute_checked(upload)

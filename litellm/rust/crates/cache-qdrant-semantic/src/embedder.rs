@@ -55,7 +55,8 @@ impl Embedder for OpenAiEmbedder {
         }
         .send()
         .await
-        .and_then(reqwest::Response::error_for_status)
+        .map_err(Error::unavailable)?
+        .error_for_status()
         .map_err(http_error)?;
         let body: Value = response.json().await.map_err(http_error)?;
         body.get("data")

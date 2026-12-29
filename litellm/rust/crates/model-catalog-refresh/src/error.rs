@@ -157,7 +157,7 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        let error = Error::from(litellm_http::Error::from(cause));
+        let error = Error::from(cause);
         assert!(find::<reqwest::Error>(&error).is_some());
         let report = Report::new(&error).to_string();
         assert!(!report.contains("secret"), "{report}");

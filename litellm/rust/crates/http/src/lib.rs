@@ -6,6 +6,7 @@
 
 mod client;
 mod config;
+pub mod egress;
 mod error;
 pub mod media;
 pub mod outbound;
@@ -18,7 +19,7 @@ mod settings;
 mod tls;
 pub mod websocket;
 
-pub use client::Client;
+pub use client::{Client, RequestBuilder};
 pub use config::{ClientIdentity, HttpClientConfig, Resolution, Verify};
 pub use error::{BodyCut, Error, TlsSource};
 pub use phases::Phases;

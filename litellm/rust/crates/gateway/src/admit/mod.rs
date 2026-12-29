@@ -448,6 +448,9 @@ impl Admit {
         request: Request,
     ) -> Result<Request, (Box<Request>, Reason)> {
         let (mut parts, body) = request.into_parts();
+        if self.companion == Companion::Alone && crate::health::is_probe(&parts) {
+            return Ok(Request::from_parts(parts, body));
+        }
         let verified = self.verified_reads() && checks::is_messages(&parts);
         if self.is_scrape(&parts) {
             return match checks::SCRAPE.iter().find_map(|check| check(&self, &parts)) {
@@ -886,7 +889,7 @@ mod tests {
 
     #[rstest]
     #[tokio::test(flavor = "multi_thread")]
-    async fn prometheus_system_records_auth_once_for_a_request_admit_and_its_route_both_serve() {
+    async fn a_custom_provider_endpoint_is_refused_before_it_receives_a_request() {
         let upstream = wiremock::MockServer::start().await;
         wiremock::Mock::given(wiremock::matchers::method("POST"))
             .respond_with(wiremock::ResponseTemplate::new(200).set_body_json(json!({
@@ -901,35 +904,11 @@ mod tests {
             upstream.uri()
         );
         let served = Config::from_yaml(&served).unwrap();
-        let (store, services) = recording();
-        let state = AppState {
-            services: Some(services),
-            ..AppState::build(&served, &Environment::default())
-                .await
-                .unwrap()
-        };
-        let admit = Arc::new(Admit::new(
-            &served,
-            &state,
-            StoredConfig::Unused,
-            Companion::Alone,
+        assert!(matches!(
+            AppState::build(&served, &Environment::default()).await,
+            Err(crate::Error::Restricted(_))
         ));
-
-        let admitted = admit
-            .admit(messages(&[MASTER_KEY], "claude"))
-            .await
-            .unwrap();
-        let response = tower::ServiceExt::oneshot(crate::router(state, &served), admitted)
-            .await
-            .unwrap();
-
-        assert_eq!(
-            (response.status(), auth_calls(&store)),
-            (
-                axum::http::StatusCode::OK,
-                (Some("1.0".to_owned()), Some("1.0".to_owned()))
-            )
-        );
+        assert!(upstream.received_requests().await.unwrap().is_empty());
     }
 
     fn messages(headers: &[(&str, &str)], model: &str) -> Request {

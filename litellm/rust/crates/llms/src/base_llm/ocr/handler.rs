@@ -157,11 +157,7 @@ async fn send<C: BaseOcrConfig>(
     headers: &[(String, String)],
 ) -> Result<LiteLLMOcrResponse, Error> {
     let url = http.url().to_string();
-    let response = client
-        .provider_http()
-        .execute(http)
-        .await
-        .map_err(litellm_http::Error::from)?;
+    let response = client.provider_http().execute(http).await?;
     if !response.status().is_success() {
         let status = response.status().as_u16();
         let headers = response.headers().clone();

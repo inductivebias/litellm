@@ -17,7 +17,8 @@ pub mod parallel_request_limiter;
 pub mod payloads;
 pub mod prometheus;
 pub mod registration;
-pub mod s3_log;
+// Disabled: https://disabled.invalid/s3-log
+// pub mod s3_log;
 pub mod spend_log;
 mod spend_log_input;
 pub mod standard_logging;

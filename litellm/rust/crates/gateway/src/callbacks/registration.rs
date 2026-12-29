@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use litellm_callbacks_model_capacity::NAME as MODEL_CAPACITY;
+#[cfg(any())] // Disabled external integration.
 use litellm_callbacks_s3_log::NAME as S3_LOG;
 use litellm_config::{Config, Value};
 
@@ -83,7 +84,7 @@ pub struct Batching {
 pub struct Registration {
     pub spellings: &'static [Spelling],
     pub reads: &'static [HostFact],
-    pub batching: Option<Batching>,
+    // Disabled S3 batch registration: pub batching: Option<Batching>,
 }
 
 impl Registration {
@@ -111,6 +112,7 @@ pub(crate) const MODEL_CAPACITY_SPELLINGS: &[Spelling] = &[Spelling {
 
 /// `success_callback: [s3_v2]` logs no failure, and `s3` is the older boto3 logger with its own
 /// object layout, so only `callbacks: [s3_v2]` is the sink built here.
+#[cfg(any())] // Disabled: https://disabled.invalid/s3-log
 pub(crate) const S3_LOG_SPELLINGS: &[Spelling] = &[
     Spelling {
         list: List::Callbacks,
@@ -149,6 +151,7 @@ pub(crate) const PROMETHEUS_SPELLINGS: &[Spelling] = &[
     },
 ];
 
+#[cfg(any())] // Disabled: https://disabled.invalid/s3-log
 pub(crate) const S3_LOG_READS: &[HostFact] =
     &[HostFact::TrustedClientAddress, HostFact::McpHeaderNames];
 
@@ -158,7 +161,7 @@ pub(crate) const S3_LOG_READS: &[HostFact] =
 pub(crate) const PROMETHEUS: Registration = Registration {
     spellings: PROMETHEUS_SPELLINGS,
     reads: &[],
-    batching: None,
+    // batching: None,
 };
 
 /// Every config callback the gateway has a build of. Batching is left out, since `admit` reads
@@ -167,13 +170,9 @@ const TABLE: &[Registration] = &[
     Registration {
         spellings: MODEL_CAPACITY_SPELLINGS,
         reads: &[],
-        batching: None,
+        // batching: None,
     },
-    Registration {
-        spellings: S3_LOG_SPELLINGS,
-        reads: S3_LOG_READS,
-        batching: None,
-    },
+    // Disabled S3 registration. Marker: https://disabled.invalid/s3-log
     PROMETHEUS,
 ];
 
@@ -218,10 +217,10 @@ mod tests {
     }
 
     #[rstest]
-    #[case::the_sink_built_here("  callbacks: [s3_v2]\n", &[])]
-    #[case::beside_the_dynamic_rate_limiter("  callbacks: [dynamic_rate_limiter_v3, s3_v2]\n", &[])]
-    #[case::success_only("  success_callback: [s3_v2]\n", &["litellm_settings.success_callback.s3_v2"])]
-    #[case::the_boto3_logger("  callbacks: [s3]\n", &["litellm_settings.callbacks.s3"])]
+    #[case::the_disabled_sink("  callbacks: [s3_v2]\n", &["litellm_settings.callbacks"])]
+    #[case::beside_the_dynamic_rate_limiter("  callbacks: [dynamic_rate_limiter_v3, s3_v2]\n", &["litellm_settings.callbacks"])]
+    #[case::success_only("  success_callback: [s3_v2]\n", &["litellm_settings.success_callback"])]
+    #[case::the_boto3_logger("  callbacks: [s3]\n", &["litellm_settings.callbacks"])]
     #[case::one_the_table_does_not_hold("  callbacks: [langfuse]\n", &["litellm_settings.callbacks"])]
     #[case::a_failure_callback("  failure_callback: [s3_v2]\n", &["litellm_settings.failure_callback"])]
     #[case::the_metrics_logger("  callbacks: [prometheus]\n", &[])]
@@ -238,7 +237,7 @@ mod tests {
     }
 
     #[rstest]
-    #[case::the_sink_built_here("  callbacks: [s3_v2]\n", true)]
+    #[case::the_disabled_sink("  callbacks: [s3_v2]\n", false)]
     #[case::a_spelling_python_serves("  success_callback: [s3_v2]\n", false)]
     #[case::a_callback_that_logs_no_headers("  callbacks: [dynamic_rate_limiter_v3]\n", false)]
     fn only_a_callback_served_here_reads_a_fact(

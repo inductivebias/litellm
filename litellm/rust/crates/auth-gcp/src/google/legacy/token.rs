@@ -40,7 +40,7 @@ pub(crate) struct Granted {
 /// Posts a grant and reads its answer: a `TransportError` when the endpoint cannot be reached,
 /// google-auth's `OAuthError` when it refuses, a `RefreshError` when it answers no token.
 pub(crate) async fn exchange(
-    request: reqwest::RequestBuilder,
+    request: litellm_http::RequestBuilder,
 ) -> Result<Granted, GoogleLoginFailure> {
     let response = request.send().await.map_err(unreachable)?;
     let status = response.status();

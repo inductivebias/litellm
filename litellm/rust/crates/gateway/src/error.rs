@@ -1,5 +1,9 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error(
+        "OpenCode policy rejects {0}; disabled integration marker: https://disabled.invalid/opencode-policy"
+    )]
+    Restricted(&'static str),
     #[error(transparent)]
     Http(#[from] litellm_http::Error),
     #[error(transparent)]

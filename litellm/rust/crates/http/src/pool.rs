@@ -33,6 +33,7 @@ struct PooledClient {
 type Clients = HashMap<(HttpClientConfig, ClientVariant), PooledClient>;
 
 pub struct HttpClientPool {
+    restricted: bool,
     media_resolver: Arc<dyn Resolve>,
     ttl: Duration,
     clients: Mutex<Clients>,
@@ -43,8 +44,25 @@ impl HttpClientPool {
         Self::with_ttl(media_resolver, CLIENT_TTL)
     }
 
+    /// The gateway cannot relax this policy through configuration or environment variables.
+    pub fn restricted(media_resolver: Arc<dyn Resolve>) -> Self {
+        Self {
+            restricted: true,
+            ..Self::new(media_resolver)
+        }
+    }
+
+    fn wrap(&self, client: reqwest::Client) -> Client {
+        if self.restricted {
+            Client::restricted(client)
+        } else {
+            Client::new(client)
+        }
+    }
+
     pub fn with_ttl(media_resolver: Arc<dyn Resolve>, ttl: Duration) -> Self {
         Self {
+            restricted: false,
             media_resolver,
             ttl,
             clients: Mutex::default(),
@@ -56,11 +74,11 @@ impl HttpClientPool {
         config: &HttpClientConfig,
         variant: ClientVariant,
     ) -> Result<Client, Error> {
-        let key = (effective(config, variant), variant);
+        let key = (self.effective(config, variant), variant);
         if let Some(pooled) = self.lock().get(&key)
             && pooled.built_at.elapsed() < self.ttl
         {
-            return Ok(Client::new(pooled.client.clone()));
+            return Ok(self.wrap(pooled.client.clone()));
         }
         let client = self.build(&key.0, variant)?;
         self.lock().insert(
@@ -70,7 +88,7 @@ impl HttpClientPool {
                 built_at: Instant::now(),
             },
         );
-        Ok(Client::new(client))
+        Ok(self.wrap(client))
     }
 
     /// A client nobody else holds, for a caller that drives it on a runtime of its own and drops both together
@@ -79,8 +97,20 @@ impl HttpClientPool {
         config: &HttpClientConfig,
         variant: ClientVariant,
     ) -> Result<Client, Error> {
-        self.build(&effective(config, variant), variant)
-            .map(Client::new)
+        self.build(&self.effective(config, variant), variant)
+            .map(|client| self.wrap(client))
+    }
+
+    fn effective(&self, config: &HttpClientConfig, variant: ClientVariant) -> HttpClientConfig {
+        let derived = effective(config, variant);
+        if self.restricted {
+            HttpClientConfig {
+                verify: config.verify.clone(),
+                ..derived
+            }
+        } else {
+            derived
+        }
     }
 
     fn build(
@@ -88,6 +118,13 @@ impl HttpClientPool {
         config: &HttpClientConfig,
         variant: ClientVariant,
     ) -> Result<reqwest::Client, Error> {
+        if self.restricted
+            && (config.verify != Verify::BuiltInRoots
+                || config.client_certificate.is_some()
+                || config.proxies != EnvironmentProxies::default())
+        {
+            return Err(Repr::RestrictedEgress.into());
+        }
         self.apply(variant, reqwest::ClientBuilder::try_from(config)?)
             .build()
             .map_err(|error| Error::from(Repr::Client(error)))
@@ -102,6 +139,13 @@ impl HttpClientPool {
         variant: ClientVariant,
         builder: reqwest::ClientBuilder,
     ) -> reqwest::ClientBuilder {
+        let builder = if self.restricted {
+            builder
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+        } else {
+            builder
+        };
         match variant {
             ClientVariant::Provider => builder,
             ClientVariant::Undecoded => builder.no_gzip().no_deflate().no_brotli().no_zstd(),
@@ -175,6 +219,87 @@ mod tests {
             user_agent: Some(user_agent.into()),
             ..Resolution::from(&HttpSettings::default()).config
         }
+    }
+
+    #[rstest::rstest]
+    #[case::provider(ClientVariant::Provider)]
+    #[case::undecoded(ClientVariant::Undecoded)]
+    #[case::media(ClientVariant::UnpinnedMedia)]
+    #[tokio::test]
+    async fn restricted_requests_never_contact_an_unapproved_listener(
+        #[case] variant: ClientVariant,
+    ) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let address = listener.local_addr().unwrap();
+        let pool = HttpClientPool::restricted(Arc::new(FixedResolver(address)));
+        let client = pool.client(&config("restricted-test"), variant).unwrap();
+        let error = client
+            .post(format!("http://{address}/v1/messages"))
+            .body("private request")
+            .send()
+            .await
+            .unwrap_err();
+        assert!(error.is_request());
+        assert!(!error.may_have_reached_provider());
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock
+        );
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn restricted_clients_ignore_proxy_settings_and_do_not_follow_redirects() {
+        let (address, _, requests) = serve("HTTP/1.1 302 Found").await;
+        let pool = HttpClientPool::restricted(Arc::new(FixedResolver(address)));
+        let inner = pool
+            .apply(
+                ClientVariant::Provider,
+                reqwest::Client::builder()
+                    .resolve("metadata.google.internal", address)
+                    .proxy(reqwest::Proxy::all("http://127.0.0.1:9").unwrap()),
+            )
+            .build()
+            .unwrap();
+        let response = pool
+            .wrap(inner)
+            .get("http://metadata.google.internal/computeMetadata/v1/project/project-id")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 302);
+        assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+
+    #[rstest::rstest]
+    #[tokio::test]
+    async fn changing_a_built_request_cannot_bypass_egress_checks() {
+        let pool = HttpClientPool::restricted(Arc::new(FixedResolver(([127, 0, 0, 1], 9).into())));
+        let client = pool
+            .client(&config("restricted-test"), ClientVariant::Provider)
+            .unwrap();
+        let mut request = client
+            .post("https://api.anthropic.com/v1/messages")
+            .build()
+            .unwrap();
+        *request.url_mut() = "https://disabled.invalid/changed".parse().unwrap();
+        let error = client.execute(request).await.unwrap_err();
+        assert!(error.is_request());
+        assert!(!error.may_have_reached_provider());
+    }
+
+    #[rstest::rstest]
+    #[case::tls_disabled(Verify::Disabled)]
+    #[case::custom_roots(Verify::CaBundle("unapproved.pem".into()))]
+    fn restricted_clients_reject_untrusted_tls_configuration(#[case] verify: Verify) {
+        let pool = HttpClientPool::restricted(Arc::new(FixedResolver(([127, 0, 0, 1], 9).into())));
+        let config = HttpClientConfig {
+            verify,
+            ..config("restricted-test")
+        };
+        assert!(pool.client(&config, ClientVariant::Provider).is_err());
     }
 
     fn proxied_through(proxy: &str) -> EnvironmentProxies {

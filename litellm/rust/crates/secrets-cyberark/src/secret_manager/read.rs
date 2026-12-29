@@ -76,8 +76,7 @@ impl CyberArkSecretManager {
             context,
         )
         .send()
-        .await
-        .map_err(litellm_http::Error::from)?;
+        .await?;
         let response = if matches!(retry, AuthenticationRetry::Unauthorized)
             && had_cached_token
             && response.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -90,8 +89,7 @@ impl CyberArkSecretManager {
                 context,
             )
             .send()
-            .await
-            .map_err(litellm_http::Error::from)?
+            .await?
         } else {
             response
         };

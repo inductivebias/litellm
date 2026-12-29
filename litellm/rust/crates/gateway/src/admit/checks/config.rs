@@ -17,10 +17,7 @@ use super::{
 use crate::admit::{Companion, PythonEnforced};
 use crate::{
     StoredConfig,
-    callbacks::{
-        registration::{self, HostFact},
-        s3_log,
-    },
+    callbacks::registration::{self, HostFact},
     services,
     stored::holds,
 };
@@ -157,7 +154,7 @@ fn unhonored_settings<'a>(
         .chain(router(&config.router_settings))
         .chain(litellm(config))
         .chain(registration::unserved_callbacks(config))
-        .chain(s3_log::python_hosted(config, environment))
+        // Disabled S3 integration. Marker: https://disabled.invalid/s3-log
         .chain(sections(config, companion))
 }
 
@@ -522,7 +519,7 @@ fn borrows(settings: &Option<PriorityReservationSettings>) -> bool {
 /// [`messages_only`]. The three callback lists are left to [`registration::unserved`]. The
 /// dynamic rate limiter reads
 /// `priority_reservation` and its settings, and the `s3_callback_params` of `s3_v2` are honored
-/// unless [`s3_log::python_hosted`] names them. The Prometheus logger reads
+/// in the upstream gateway. S3 is disabled in this fork. The Prometheus logger reads
 /// `prometheus_emit_stream_label` unless it is written as a value `lax_bool` reads as on and the
 /// proxy's `is True` as off, where the two would label the same requests differently. The others
 /// the Rust app does not read only shape another route or the UI.
@@ -599,11 +596,7 @@ fn litellm(config: &Config) -> impl Iterator<Item = Box<str>> + '_ {
         ]
     )
     .chain(response_cache(*cache, cache_params.as_ref()))
-    .chain(other(
-        "litellm_settings.",
-        additional_fields.keys(),
-        &[s3_log::PARAMS],
-    ))
+    .chain(other("litellm_settings.", additional_fields.keys(), &[]))
     .map(|key| to_origin_name(config, key))
 }
 
@@ -785,7 +778,7 @@ mod tests {
     #[case::s3_v2_beside_a_forwarding_server(
         "litellm_settings:\n  callbacks: [s3_v2]\n",
         McpServers::with_forwards_headers(true),
-        Some("LiteLLM_MCPServerTable.extra_headers")
+        None
     )]
     #[case::s3_v2_beside_servers_forwarding_nothing(
         "litellm_settings:\n  callbacks: [s3_v2]\n",
@@ -795,7 +788,7 @@ mod tests {
     #[case::s3_v2_over_a_database_the_gateway_cannot_read(
         "litellm_settings:\n  callbacks: [s3_v2]\n",
         McpServers::unread(),
-        Some("LiteLLM_MCPServerTable.extra_headers")
+        None
     )]
     #[case::s3_v2_with_no_database(
         "litellm_settings:\n  callbacks: [s3_v2]\n",
@@ -808,7 +801,7 @@ mod tests {
         McpServers::with_forwards_headers(true),
         None
     )]
-    fn a_stored_mcp_server_forwarding_headers_sends_s3_v2_to_python(
+    fn disabled_s3_logging_reads_no_stored_mcp_headers(
         #[case] yaml: &str,
         #[case] mcp_servers: McpServers,
         #[case] over: Option<&str>,
@@ -962,26 +955,6 @@ mod tests {
         "litellm_settings:\n  callbacks: [dynamic_rate_limiter_v3, langfuse]\n",
         "litellm_settings.callbacks"
     )]
-    #[case::a_callback_beside_s3_v2(
-        "litellm_settings:\n  callbacks: [s3_v2, langfuse]\n",
-        "litellm_settings.callbacks"
-    )]
-    #[case::s3_v2_stripping_base64_files(
-        "litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_bucket_name: logs\n    s3_strip_base64_files: true\n",
-        "litellm_settings.s3_callback_params.s3_strip_base64_files"
-    )]
-    #[case::s3_v2_with_a_web_identity_token(
-        "litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_aws_web_identity_token: oidc/google/aud\n",
-        "litellm_settings.s3_callback_params.s3_aws_web_identity_token"
-    )]
-    #[case::s3_v2_verifying_tls_its_own_way(
-        "litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_verify: /etc/ca.pem\n",
-        "litellm_settings.s3_callback_params.s3_verify"
-    )]
-    #[case::s3_v2_with_params_that_are_no_mapping(
-        "litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params: logs\n",
-        "litellm_settings.s3_callback_params"
-    )]
     #[case::a_request_timeout_float_refuses(
         "litellm_settings:\n  request_timeout: soon\n",
         "litellm_settings.request_timeout"
@@ -1025,15 +998,21 @@ mod tests {
     #[case::response_headers_off_as_text(
         "litellm_settings:\n  return_response_headers: \"false\"\n"
     )]
-    #[case::s3_v2_alone("litellm_settings:\n  callbacks: [s3_v2]\n")]
-    #[case::s3_v2_beside_the_dynamic_rate_limiter(
-        "litellm_settings:\n  callbacks: [dynamic_rate_limiter_v3, s3_v2]\n"
-    )]
-    #[case::s3_v2_with_the_params_its_sink_reads(
-        "litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_bucket_name: logs\n    s3_region_name: us-east-1\n    s3_path: team\n    s3_use_key_prefix: true\n    s3_log_prompts_only: true\n    s3_partition_granularity: hour\n"
-    )]
     fn a_messages_setting_the_rust_call_reads_as_python_does_is_not_named(#[case] yaml: &str) {
         assert_eq!(written(yaml), Vec::<String>::new());
+    }
+
+    #[rstest]
+    #[case::a_callback_beside_s3_v2("litellm_settings:\n  callbacks: [s3_v2, langfuse]\n", &["litellm_settings.callbacks", "litellm_settings.callbacks"])]
+    #[case::s3_v2_stripping_base64_files("litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_bucket_name: logs\n    s3_strip_base64_files: true\n", &["litellm_settings.s3_callback_params", "litellm_settings.callbacks"])]
+    #[case::s3_v2_with_a_web_identity_token("litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_aws_web_identity_token: oidc/google/aud\n", &["litellm_settings.s3_callback_params", "litellm_settings.callbacks"])]
+    #[case::s3_v2_verifying_tls_its_own_way("litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_verify: /etc/ca.pem\n", &["litellm_settings.s3_callback_params", "litellm_settings.callbacks"])]
+    #[case::s3_v2_with_params_that_are_no_mapping("litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params: logs\n", &["litellm_settings.s3_callback_params", "litellm_settings.callbacks"])]
+    #[case::s3_v2_alone("litellm_settings:\n  callbacks: [s3_v2]\n", &["litellm_settings.callbacks"])]
+    #[case::s3_v2_beside_the_dynamic_rate_limiter("litellm_settings:\n  callbacks: [dynamic_rate_limiter_v3, s3_v2]\n", &["litellm_settings.callbacks"])]
+    #[case::s3_v2_with_the_params_its_sink_reads("litellm_settings:\n  callbacks: [s3_v2]\n  s3_callback_params:\n    s3_bucket_name: logs\n    s3_region_name: us-east-1\n    s3_path: team\n    s3_use_key_prefix: true\n    s3_log_prompts_only: true\n    s3_partition_granularity: hour\n", &["litellm_settings.s3_callback_params", "litellm_settings.callbacks"])]
+    fn disabled_s3_settings_are_always_refused(#[case] yaml: &str, #[case] expected: &[&str]) {
+        assert_eq!(written(yaml), expected);
     }
 
     #[rstest]
@@ -1249,9 +1228,9 @@ mod tests {
     }
 
     #[rstest]
-    #[case::for_s3_v2("litellm_settings:\n  callbacks: [s3_v2]\n", vec!["AWS_WEB_IDENTITY_TOKEN"])]
+    #[case::for_s3_v2("litellm_settings:\n  callbacks: [s3_v2]\n", vec!["litellm_settings.callbacks"])]
     #[case::without_s3_v2("model_list: []\n", vec![])]
-    fn a_web_identity_token_in_the_environment_sends_only_s3_v2_to_python(
+    fn an_aws_identity_token_cannot_reenable_s3_logging(
         #[case] yaml: &str,
         #[case] named: Vec<&str>,
     ) {

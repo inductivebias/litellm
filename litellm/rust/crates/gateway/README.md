@@ -1,5 +1,7 @@
 # Rust gateway
 
+This fork restricts the standalone gateway to direct OpenAI and Anthropic destinations and required Google operations. Gemini, MCP, custom URLs, external callbacks, and Python forwarding are disabled. See [the OpenCode policy and build instructions](../../OPENCODE_SECURITY.md). The examples below describe retained upstream features that this restricted binary rejects.
+
 The binary reads YAML from `LITELLM_CONFIG` and mounts configured MCP servers alongside inference routes. MCP startup requires a resolvable `general_settings.master_key`. Every MCP and REST request uses the gateway's shared authentication middleware
 
 ## Run MCP locally
