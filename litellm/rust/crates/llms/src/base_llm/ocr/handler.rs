@@ -343,10 +343,7 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        assert_eq!(
-            Error::from(litellm_http::Error::from(error)).http_status_code(),
-            Some(408)
-        );
+        assert_eq!(Error::from(error).http_status_code(), Some(408));
         server.abort();
     }
 

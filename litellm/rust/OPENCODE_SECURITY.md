@@ -42,3 +42,5 @@ cargo test --locked -p litellm-gateway --bin litellm-gateway process::tests
 ```
 
 New outbound operations require a reviewed code change to the policy and corresponding positive and negative tests. Do not restore a custom URL, proxy environment setting, generic OpenAI-compatible adapter, or fallback as a shortcut.
+
+See [build and validation results](OPENCODE_VALIDATION.md) for tested behavior and remaining endpoint work.
