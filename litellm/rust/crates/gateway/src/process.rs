@@ -177,7 +177,17 @@ mod tests {
     #[case::local("http://127.0.0.1:53211")]
     #[case::external("https://disabled.invalid")]
     fn forwarding_is_rejected_before_serving(#[case] target: &str) {
-        assert!(process(&[("LITELLM_FORWARD_UPSTREAM", target)]).is_err());
+        assert!(
+            process(&[
+                ("LITELLM_FORWARD_UPSTREAM", target),
+                ("LITELLM_FORWARD_HOST", "127.0.0.1"),
+                ("LITELLM_FORWARD_PORT", "4001"),
+                ("LITELLM_FORWARD_UPSTREAM_KEEPALIVE", "1"),
+                ("LITELLM_FORWARD_SHUTDOWN_DRAIN", "1"),
+                ("LITELLM_FORWARD_CONFIG", ""),
+            ])
+            .is_err()
+        );
     }
 
     #[rstest]

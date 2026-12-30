@@ -1,5 +1,7 @@
 # OpenCode restricted gateway validation
 
+The [real-server qualification](OPENCODE_SERVER_VALIDATION.md) records 32 passing checks on an existing GKE services node, including live Claude text, streaming, tools, and streamed tools. The runtime contained no Python, and all temporary pods were removed.
+
 ## Bedrock update: policy v2
 
 The Bedrock change is based on branch commit `3c032f071b754f6dd3ffe534fe70e448e6cf3732`. Its audit policy is `opencode-restricted-v2`: OpenAI, Anthropic, and configured Claude models on approved Bedrock runtime endpoints; Gemini remains disabled. The [policy document](OPENCODE_SECURITY.md) includes the supported authentication modes and example configuration.
