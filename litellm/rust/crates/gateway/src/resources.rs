@@ -39,7 +39,10 @@ impl Resources {
         let pool = Arc::new(HttpClientPool::restricted(Arc::new(PublicDnsResolver)));
         let unauthenticated = Self::sharing(config, process, CoreResources::new(pool.clone()))?;
         // AWS/Vertex federation is disabled. Only direct provider credentials are accepted.
-        let auth = AuthServices::default();
+        let auth = AuthServices {
+            aws: litellm_auth::aws::AwsAuthService::static_credentials_only(),
+            ..AuthServices::default()
+        };
         Ok(Self {
             core: CoreResources {
                 pool,

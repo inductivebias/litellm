@@ -45,15 +45,80 @@ const EXACT_OPERATIONS: &[(&str, &str, &str, &str)] = &[
 ];
 const SECRET_HOST: &str = "secretmanager.googleapis.com";
 
+pub const BEDROCK_REGIONS: &[&str] = &[
+    "us-east-1",
+    "us-east-2",
+    "us-west-2",
+    "ap-south-1",
+    "ap-south-2",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-central-2",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-north-1",
+    "sa-east-1",
+];
+const BEDROCK_OPERATIONS: &[&str] = &["invoke", "invoke-with-response-stream"];
+const BEDROCK_MODEL_PREFIXES: &[&str] = &[
+    "anthropic.claude-",
+    "us.anthropic.claude-",
+    "eu.anthropic.claude-",
+    "apac.anthropic.claude-",
+    "global.anthropic.claude-",
+];
+
+pub fn bedrock_model_allowed(model: &str) -> bool {
+    model.len() <= 256
+        && BEDROCK_MODEL_PREFIXES.iter().any(|prefix| {
+            model
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| !suffix.is_empty())
+        })
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
+}
+
+fn bedrock_host(host: &str) -> bool {
+    host.strip_prefix("bedrock-runtime.")
+        .and_then(|rest| rest.strip_suffix(".amazonaws.com"))
+        .is_some_and(|region| BEDROCK_REGIONS.contains(&region))
+}
+
+fn bedrock_path(path: &str) -> bool {
+    let parts: Vec<_> = path.split('/').collect();
+    matches!(parts.as_slice(), ["", "model", model, operation]
+        if BEDROCK_OPERATIONS.contains(operation)
+            && percent_encoding::percent_decode_str(model).decode_utf8()
+                .is_ok_and(|model| bedrock_model_allowed(&model)))
+}
+
 /// Read-only audit output. Placeholders are never routing targets.
 pub fn manifest() -> serde_json::Value {
     let operations: Vec<_> = EXACT_OPERATIONS.iter().map(|(scheme, host, method, path)|
         serde_json::json!({"scheme": scheme, "host": host, "method": method, "path": path})).collect();
     serde_json::json!({
-        "policy": "opencode-restricted-v1",
+        "policy": "opencode-restricted-v2",
         "default": "deny",
-        "providers": ["openai", "anthropic"],
+        "providers": ["openai", "anthropic", "bedrock"],
         "gemini": "disabled",
+        "bedrock": {
+            "scheme": "https", "host": "bedrock-runtime.{region}.amazonaws.com",
+            "regions": BEDROCK_REGIONS, "method": "POST",
+            "path": "/model/{model}/{operation}", "operations": BEDROCK_OPERATIONS,
+            "model_prefixes": BEDROCK_MODEL_PREFIXES,
+            "authentication": ["bearer_token", "explicit_aws_keys"],
+            "credential_discovery": "disabled"
+        },
         "exact_operations": operations,
         "secret_access": {"scheme": "https", "host": SECRET_HOST, "method": "GET",
             "path": "/v1/projects/{project}/secrets/{secret}/versions/{version}:access"},
@@ -92,13 +157,21 @@ pub fn check(request: &Request) -> Result<(), Error> {
     let exact = EXACT_OPERATIONS.contains(&(scheme, host, method.as_str(), path));
     let secret =
         scheme == "https" && host == SECRET_HOST && method == Method::GET && secret_version(path);
-    let query = !matches!(host, "api.openai.com" | "api.anthropic.com") || url.query().is_none();
+    let bedrock =
+        scheme == "https" && bedrock_host(host) && method == Method::POST && bedrock_path(path);
+    let query = !(bedrock || matches!(host, "api.openai.com" | "api.anthropic.com"))
+        || url.query().is_none();
+    // SigV4 may explicitly supply Host; it must exactly match the approved URL authority.
+    let host_header = !request.headers().contains_key(http::header::HOST)
+        || (bedrock
+            && request.headers().get_all(http::header::HOST).iter().count() == 1
+            && request.headers()[http::header::HOST].as_bytes() == host.as_bytes());
     if plain
         && query
         && port.is_some()
         && url.port_or_known_default() == port
-        && !request.headers().contains_key(http::header::HOST)
-        && (exact || secret)
+        && host_header
+        && (exact || secret || bedrock)
     {
         return Ok(());
     }
@@ -219,5 +292,108 @@ mod tests {
         let error = check(&request).unwrap_err();
         assert!(error.is_request());
         assert!(!error.may_have_reached_provider());
+    }
+
+    #[rstest]
+    #[case::invoke(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/us.anthropic.claude-sonnet-4-6/invoke",
+        true
+    )]
+    #[case::stream(
+        "bedrock-runtime.eu-west-1.amazonaws.com",
+        "/model/eu.anthropic.claude-sonnet-4-6/invoke-with-response-stream",
+        true
+    )]
+    #[case::version(
+        "bedrock-runtime.us-west-2.amazonaws.com",
+        "/model/anthropic.claude-3-haiku-20240307-v1%3A0/invoke",
+        true
+    )]
+    #[case::global_profile(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/global.anthropic.claude-sonnet-4-6/invoke",
+        true
+    )]
+    #[case::other_model(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/amazon.nova-pro-v1:0/invoke",
+        false
+    )]
+    #[case::control_plane(
+        "bedrock.us-east-1.amazonaws.com",
+        "/model/us.anthropic.claude-sonnet-4-6/invoke",
+        false
+    )]
+    #[case::mantle("bedrock-mantle.us-east-1.amazonaws.com", "/v1/messages", false)]
+    #[case::unapproved_region(
+        "bedrock-runtime.unapproved-1.amazonaws.com",
+        "/model/us.anthropic.claude-sonnet-4-6/invoke",
+        false
+    )]
+    #[case::lookalike(
+        "bedrock-runtime.us-east-1.amazonaws.com.disabled.invalid",
+        "/model/us.anthropic.claude-sonnet-4-6/invoke",
+        false
+    )]
+    #[case::sts("sts.us-east-1.amazonaws.com", "/", false)]
+    #[case::s3("s3.us-east-1.amazonaws.com", "/", false)]
+    #[case::other_operation(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/us.anthropic.claude-sonnet-4-6/converse",
+        false
+    )]
+    #[case::encoded_separator(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/us.anthropic.claude-foo%2Fbar/invoke",
+        false
+    )]
+    #[case::double_encoding(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/us.anthropic.claude-foo%253A0/invoke",
+        false
+    )]
+    #[case::arn(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/arn%3Aaws%3Abedrock%3Aus-east-1%3A000000000000%3Ainference-profile%2Fcustom/invoke",
+        false
+    )]
+    #[case::query(
+        "bedrock-runtime.us-east-1.amazonaws.com",
+        "/model/us.anthropic.claude-sonnet-4-6/invoke?target=elsewhere",
+        false
+    )]
+    fn bedrock_is_limited_to_claude_runtime_calls(
+        #[case] host: &str,
+        #[case] path: &str,
+        #[case] allowed: bool,
+    ) {
+        let request = Request::new(
+            Method::POST,
+            format!("https://{host}{path}").parse().unwrap(),
+        );
+        assert_eq!(check(&request).is_ok(), allowed);
+    }
+
+    #[rstest]
+    #[case::signed_host("bedrock-runtime.us-east-1.amazonaws.com", false, true)]
+    #[case::wrong_host("disabled.invalid", false, false)]
+    #[case::duplicate("bedrock-runtime.us-east-1.amazonaws.com", true, false)]
+    fn bedrock_signing_cannot_override_the_host(
+        #[case] host: &str,
+        #[case] duplicate: bool,
+        #[case] allowed: bool,
+    ) {
+        let mut request = Request::new(Method::POST,
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/us.anthropic.claude-sonnet-4-6/invoke".parse().unwrap());
+        request
+            .headers_mut()
+            .insert(http::header::HOST, host.parse().unwrap());
+        if duplicate {
+            request
+                .headers_mut()
+                .append(http::header::HOST, "disabled.invalid".parse().unwrap());
+        }
+        assert_eq!(check(&request).is_ok(), allowed);
     }
 }

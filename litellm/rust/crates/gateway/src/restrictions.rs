@@ -22,14 +22,28 @@ pub fn validate(config: &Config) -> Result<(), Error> {
     for model in &config.model_list {
         let params = &model.litellm_params;
         let Some((provider, name)) = params.model.split_once('/') else {
-            return Err(denied("model must explicitly name openai/ or anthropic/"));
+            return Err(denied(
+                "model must explicitly name openai/, anthropic/, or bedrock/",
+            ));
         };
-        // Gemini/Vertex, Bedrock, Azure, OpenRouter, and generic OpenAI-compatible providers are disabled.
-        if !matches!(provider, "openai" | "anthropic")
+        // Gemini/Vertex, Azure, OpenRouter, and generic OpenAI-compatible providers remain disabled.
+        if !matches!(provider, "openai" | "anthropic" | "bedrock")
             || name.is_empty()
             || name.contains(['/', '*'])
         {
             return Err(denied("provider or wildcard model"));
+        }
+        if provider == "bedrock"
+            && (!litellm_http::egress::bedrock_model_allowed(name)
+                || params
+                    .aws
+                    .aws_region_name
+                    .as_deref()
+                    .is_none_or(|region| !litellm_http::egress::BEDROCK_REGIONS.contains(&region)))
+        {
+            return Err(denied(
+                "Bedrock requires a Claude model ID and an explicit approved region",
+            ));
         }
         if model.model_name.is_empty() || model.model_name.contains(['*', ',']) {
             return Err(denied("wildcard or compound model name"));
@@ -51,9 +65,19 @@ pub fn validate(config: &Config) -> Result<(), Error> {
             "top_p",
         ];
         if model.written_params.as_mapping().is_none_or(|fields| {
-            fields
-                .keys()
-                .any(|key| key.as_str().is_none_or(|key| !allowed.contains(&key)))
+            fields.keys().any(|key| {
+                key.as_str().is_none_or(|key| {
+                    !allowed.contains(&key)
+                        && !(provider == "bedrock"
+                            && matches!(
+                                key,
+                                "aws_region_name"
+                                    | "aws_access_key_id"
+                                    | "aws_secret_access_key"
+                                    | "aws_session_token"
+                            ))
+                })
+            })
         }) {
             return Err(denied("model connection override or unapproved parameter"));
         }
@@ -151,6 +175,24 @@ pub fn environment(environment: &dyn Lookup) -> Result<(), Error> {
         "ANTHROPIC_BETA_HEADERS_URL",
         "LITELLM_LICENSE",
         "LITELLM_FORWARD_UPSTREAM",
+        "AWS_BEDROCK_RUNTIME_ENDPOINT",
+        "AWS_ENDPOINT_URL",
+        "AWS_ENDPOINT_URL_BEDROCK",
+        "AWS_ENDPOINT_URL_BEDROCK_RUNTIME",
+        "AWS_ENDPOINT_URL_STS",
+        "AWS_STS_ENDPOINT",
+        "AWS_PROFILE",
+        "AWS_DEFAULT_PROFILE",
+        "AWS_PROFILE_NAME",
+        "AWS_CONFIG_FILE",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "AWS_ROLE_ARN",
+        "AWS_ROLE_NAME",
+        "AWS_WEB_IDENTITY_TOKEN",
+        "AWS_WEB_IDENTITY_TOKEN_FILE",
+        "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+        "AWS_CONTAINER_CREDENTIALS_RELATIVE_URI",
+        "AWS_EC2_METADATA_SERVICE_ENDPOINT",
     ] {
         if environment.get(name).is_some_and(|value| !value.is_empty()) {
             return Err(denied(name));
@@ -230,6 +272,7 @@ mod tests {
     #[case::gemini("gemini/gemini-model", false)]
     #[case::vertex("vertex_ai/claude-model", false)]
     #[case::bedrock("bedrock/claude-model", false)]
+    #[case::bedrock_without_region("bedrock/us.anthropic.claude-sonnet-4-6", false)]
     #[case::compatible("openai_like/gpt-model", false)]
     #[case::unqualified("claude-model", false)]
     #[case::wildcard("openai/*", false)]
@@ -238,6 +281,78 @@ mod tests {
             "model_list:\n  - model_name: selected\n    litellm_params:\n      model: {model}\n"
         ))
         .unwrap();
+        assert_eq!(validate(&config).is_ok(), accepted);
+    }
+
+    #[rstest]
+    #[case::bearer(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1",
+        "api_key: marker",
+        true
+    )]
+    #[case::environment_keys(
+        "bedrock/anthropic.claude-3-haiku-20240307-v1:0",
+        "us-west-2",
+        "",
+        true
+    )]
+    #[case::explicit_keys(
+        "bedrock/eu.anthropic.claude-sonnet-4-6",
+        "eu-west-1",
+        "aws_access_key_id: marker, aws_secret_access_key: marker, aws_session_token: marker",
+        true
+    )]
+    #[case::other_model("bedrock/amazon.nova-pro-v1:0", "us-east-1", "", false)]
+    #[case::mantle("bedrock/mantle/anthropic.claude-sonnet-4-6", "us-east-1", "", false)]
+    #[case::model_url("bedrock/us.anthropic.claude-foo?url=other", "us-east-1", "", false)]
+    #[case::unapproved_region("bedrock/us.anthropic.claude-sonnet-4-6", "unapproved-1", "", false)]
+    #[case::region_injection(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1.disabled.invalid/",
+        "",
+        false
+    )]
+    #[case::custom_url(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1",
+        "aws_bedrock_runtime_endpoint: 'https://disabled.invalid'",
+        false
+    )]
+    #[case::sts_url(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1",
+        "aws_sts_endpoint: 'https://disabled.invalid'",
+        false
+    )]
+    #[case::profile(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1",
+        "aws_profile_name: default",
+        false
+    )]
+    #[case::role(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1",
+        "aws_role_name: marker",
+        false
+    )]
+    #[case::model_override(
+        "bedrock/us.anthropic.claude-sonnet-4-6",
+        "us-east-1",
+        "model_id: amazon.nova-pro-v1",
+        false
+    )]
+    #[case::credential_on_other_provider("anthropic/claude-sonnet-4-6", "us-east-1", "", false)]
+    fn bedrock_requires_an_approved_model_region_and_credentials(
+        #[case] model: &str,
+        #[case] region: &str,
+        #[case] extra: &str,
+        #[case] accepted: bool,
+    ) {
+        let config = Config::from_yaml(&format!(
+            "model_list: [{{model_name: selected, litellm_params: {{model: '{model}', aws_region_name: '{region}', {extra}}}}}]"
+        )).unwrap();
         assert_eq!(validate(&config).is_ok(), accepted);
     }
 
@@ -275,6 +390,14 @@ mod tests {
     #[case::provider_url("ANTHROPIC_BASE_URL")]
     #[case::catalog("LITELLM_MODEL_COST_MAP_URL")]
     #[case::license("LITELLM_LICENSE")]
+    #[case::bedrock_endpoint("AWS_BEDROCK_RUNTIME_ENDPOINT")]
+    #[case::sdk_endpoint("AWS_ENDPOINT_URL_BEDROCK_RUNTIME")]
+    #[case::sts_endpoint("AWS_STS_ENDPOINT")]
+    #[case::container_endpoint("AWS_CONTAINER_CREDENTIALS_FULL_URI")]
+    #[case::metadata_endpoint("AWS_EC2_METADATA_SERVICE_ENDPOINT")]
+    #[case::profile("AWS_PROFILE")]
+    #[case::credentials_file("AWS_SHARED_CREDENTIALS_FILE")]
+    #[case::web_identity("AWS_WEB_IDENTITY_TOKEN_FILE")]
     fn environment_overrides_are_rejected(#[case] name: &'static str) {
         let lookup = move |asked: &str| (asked == name).then(|| DISABLED_ENDPOINT.to_owned());
         assert!(environment(&lookup).is_err());
@@ -335,5 +458,26 @@ mod tests {
             .await
             .expect("the original policy can still be served");
         state.close().await;
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn gateway_resources_never_install_aws_credential_discovery() {
+        crate::install_crypto_provider();
+        let config = Config::from_yaml(
+            "model_list: [{model_name: bedrock, litellm_params: {model: bedrock/us.anthropic.claude-sonnet-4-6, aws_region_name: us-east-1}}]"
+        ).unwrap();
+        let resources =
+            crate::Resources::over(&config, std::sync::Arc::new(|_: &str| None)).unwrap();
+        let result = resources
+            .core
+            .auth
+            .aws
+            .default_chain_credentials("us-east-1")
+            .await;
+        assert_eq!(
+            result.unwrap_err(),
+            litellm_auth::aws::Error::CredentialDiscoveryDisabled
+        );
     }
 }
