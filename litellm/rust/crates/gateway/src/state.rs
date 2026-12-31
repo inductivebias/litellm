@@ -418,19 +418,17 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}/jwks.json", listener.local_addr().unwrap());
-        let config = Config::default();
-        let state = AppState::build(&config, &Environment::default())
-            .await
-            .unwrap();
-        assert_eq!(
-            state.jwt_io.fetch_json(&url).await.ok(),
-            Some(litellm_gateway_auth_core::JsonFetch::TransportFailed)
-        );
+        let config = Config::from_yaml(&format!(
+            "general_settings: {{enable_jwt_auth: true, litellm_jwtauth: {{jwt_auth_url: '{url}'}}}}"
+        )).unwrap();
+        assert!(matches!(
+            AppState::build(&config, &Environment::default()).await,
+            Err(Error::Restricted(_))
+        ));
         assert_eq!(
             listener.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        state.close().await;
     }
 
     #[tokio::test]
@@ -440,7 +438,7 @@ mod tests {
             Config::from_yaml("model_list: []\nlitellm_settings:\n  ssl_verify: false\n").unwrap();
         assert!(matches!(
             AppState::build(&config, &Environment::default()).await,
-            Err(Error::Http(_))
+            Err(Error::Restricted(_))
         ));
     }
 
@@ -468,13 +466,24 @@ mod tests {
             .unwrap()
         };
         let hash = |token: &str| Token::new(token).hash();
-        let state = AppState::build(&config(booted), &Environment::default())
-            .await
-            .unwrap();
+        let state = AppState::over(
+            &config(booted),
+            &Environment::default(),
+            &Resources::build(&Config::default()).unwrap(),
+        )
+        .await
+        .unwrap();
         let keys = state.auth_store.clone().unwrap();
         assert!(keys.loaded(&hash("sk-first")).await.unwrap().is_some());
 
-        let next = state.next(&config(reloaded)).await.unwrap();
+        let next_config = Config {
+            general_settings: litellm_config::GeneralSettings {
+                database_url: None,
+                ..config(reloaded).general_settings
+            },
+            ..Config::default()
+        };
+        let next = state.next(&next_config).await.unwrap();
         assert!(keys.loaded(&hash("sk-second")).await.unwrap().is_some());
 
         assert_eq!(
@@ -509,9 +518,13 @@ mod tests {
             ));
             return;
         }
-        let state = AppState::build(&config, &Environment::default())
-            .await
-            .unwrap();
+        let state = AppState::over(
+            &config,
+            &Environment::default(),
+            &Resources::build(&Config::default()).unwrap(),
+        )
+        .await
+        .unwrap();
         state
             .redis
             .coordination
@@ -547,9 +560,13 @@ mod tests {
             redis.port()
         ))
         .unwrap();
-        let state = AppState::build(&config, &Environment::default())
-            .await
-            .unwrap();
+        let state = AppState::over(
+            &config,
+            &Environment::default(),
+            &Resources::build(&Config::default()).unwrap(),
+        )
+        .await
+        .unwrap();
         let counters = state.spend_logs.as_ref().unwrap().spend_counters().clone();
         let channel = CacheInvalidation::new(
             state.redis.coordination.clone().unwrap(),
@@ -596,9 +613,13 @@ mod tests {
             redis.port()
         ))
         .unwrap();
-        let state = AppState::build(&config, &Environment::default())
-            .await
-            .unwrap();
+        let state = AppState::over(
+            &config,
+            &Environment::default(),
+            &Resources::build(&Config::default()).unwrap(),
+        )
+        .await
+        .unwrap();
         let counters = state.spend_logs.as_ref().unwrap().spend_counters().clone();
         let committed = SpendCounter::Team {
             team_id: "t".to_owned(),

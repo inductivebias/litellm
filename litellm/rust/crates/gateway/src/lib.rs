@@ -63,13 +63,10 @@ use litellm_config::{Config, Environment};
 use litellm_cost::adjust::{CostConfig, Discounts};
 use litellm_env::{Lookup, ProcessEnvironment};
 use litellm_gateway_inference::RoutingCache;
-use litellm_http::{
-    ClientVariant, HttpClientPool, HttpSettings, Resolution, media::PublicDnsResolver,
-};
 use litellm_model_catalog::{BUNDLED_REGISTRY, Catalog};
 use litellm_redis_store::{Remote, active_teams::ActiveTeams, rate_limits::RateLimits};
 use litellm_router_core::registry::DeploymentFilter;
-use litellm_secrets::{OidcResolver, SecretManagerState, SecretResolver};
+use litellm_secrets::SecretResolver;
 
 use crate::services::ProviderCalls;
 
@@ -77,26 +74,16 @@ use crate::services::ProviderCalls;
 /// the config the proxy stores in its database layered in when `store_model_in_db` is on.
 pub async fn load_config(path: impl AsRef<Path>) -> Result<Loaded, Error> {
     restrictions::environment(&ProcessEnvironment)?;
-    let pool = HttpClientPool::restricted(Arc::new(PublicDnsResolver));
-    let lookup = |name: &str| std::env::var(name).ok();
-    let settings = HttpSettings::from_layers([restrictions::http_environment(&lookup)]);
-    let client = pool.client(&Resolution::from(&settings).config, ClientVariant::Provider)?;
     Box::pin(stored::load(
         path.as_ref(),
-        Arc::new(move || environment_secrets(Arc::new(ProcessEnvironment), client.clone())),
+        Arc::new(|| environment_secrets(Arc::new(ProcessEnvironment))),
     ))
     .await
 }
 
-pub(crate) fn environment_secrets(
-    environment: Arc<dyn Lookup + Send + Sync>,
-    client: litellm_http::Client,
-) -> SecretResolver {
-    SecretResolver::new_python_compatible(
-        Arc::new(SecretManagerState::default()),
-        environment,
-        OidcResolver::new(client),
-    )
+pub(crate) fn environment_secrets(environment: Arc<dyn Lookup + Send + Sync>) -> SecretResolver {
+    // Remote secret/OIDC resolution is disabled: https://disabled.invalid/remote-credentials
+    SecretResolver::environment_only(environment)
 }
 
 /// The inference routes of a config, and the limiter that counts their calls against each key's

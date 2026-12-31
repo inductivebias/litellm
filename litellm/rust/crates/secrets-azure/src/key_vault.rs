@@ -105,7 +105,7 @@ impl AzureKeyVault {
             .header(reqwest::header::ACCEPT, "application/json")
             .send()
             .await
-            .map_err(Error::Http)?;
+            .map_err(|error| Error::Http(error.into()))?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }

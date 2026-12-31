@@ -22,7 +22,7 @@ pub use litellm_http::requests_env::MissingCaBundle;
 #[derive(Debug)]
 pub struct RequestsSendFailure {
     proxy: Option<(String, u16)>,
-    source: litellm_http::Error,
+    source: reqwest::Error,
 }
 
 impl RequestsSendFailure {
@@ -32,7 +32,7 @@ impl RequestsSendFailure {
             .map(|(host, port)| (host.as_str(), *port))
     }
 
-    pub fn error(&self) -> &litellm_http::Error {
+    pub fn error(&self) -> &reqwest::Error {
         &self.source
     }
 }

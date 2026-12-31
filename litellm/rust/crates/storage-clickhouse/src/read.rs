@@ -116,7 +116,7 @@ async fn execute_read_with_limits(
         .post(url)
         .timeout(Duration::from_secs(15))
         .body(sql.to_owned());
-    let mut response = request.send().await?;
+    let mut response = request.send().await.map_err(litellm_http::Error::from)?;
     if !response.status().is_success() {
         if response
             .headers()

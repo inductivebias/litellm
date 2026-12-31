@@ -74,9 +74,9 @@ impl CyberArkSecretManager {
 }
 
 fn with_timeout(
-    request: litellm_http::RequestBuilder,
+    request: reqwest::RequestBuilder,
     context: &CyberarkOperationContext,
-) -> litellm_http::RequestBuilder {
+) -> reqwest::RequestBuilder {
     match context.timeout {
         Some(timeout) => request.timeout(timeout),
         None => request,

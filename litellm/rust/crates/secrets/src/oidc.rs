@@ -206,7 +206,7 @@ impl OidcResolver {
                     .header("Accept", "application/json; api-version=2.0")
                     .send()
                     .await
-                    .map_err(Error::OidcHttp)?;
+                    .map_err(|error| Error::OidcHttp(error.into()))?;
                 if response.status() != reqwest::StatusCode::OK {
                     return Err(Error::OidcStatus(response.status().as_u16()));
                 }
@@ -243,7 +243,7 @@ impl OidcResolver {
                     .header("Metadata-Flavor", "Google")
                     .send()
                     .await
-                    .map_err(Error::OidcHttp)?;
+                    .map_err(|error| Error::OidcHttp(error.into()))?;
                 if response.status() != reqwest::StatusCode::OK {
                     return Err(Error::OidcStatus(response.status().as_u16()));
                 }

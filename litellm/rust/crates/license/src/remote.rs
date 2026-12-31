@@ -23,7 +23,7 @@ pub(crate) async fn verify_remote(
             .timeout(timeout)
             .send()
             .await
-            .map_err(Error::Server)?;
+            .map_err(|error| Error::Server(error.into()))?;
         let status = response.status();
         if !status.is_success() {
             return Err(Error::Status(status.as_u16()));

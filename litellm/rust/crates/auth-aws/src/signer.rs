@@ -296,8 +296,7 @@ impl RequestSigner for SigV4Signer {
         }
         .map_err(|error| match error {
             Error::NonAsciiHeader { .. } => litellm_http::Error::unsignable_header(error),
-            Error::CredentialDiscoveryDisabled
-            | Error::ExpiredCredentials
+            Error::ExpiredCredentials
             | Error::Credentials { .. }
             | Error::ProfileNotFound { .. }
             | Error::WebIdentityTokenReference

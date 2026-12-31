@@ -106,8 +106,6 @@ pub(crate) enum Repr {
     #[error("the WebSocket connection is closed")]
     WebSocketClosed,
 
-    #[error("outbound request denied by the OpenCode allowlist (disabled.invalid/opencode-policy)")]
-    RestrictedEgress,
     #[error("media URL rejected by network policy")]
     BlockedUrl,
     #[error("could not resolve the media host")]
@@ -125,7 +123,7 @@ pub(crate) enum Repr {
     #[error("media download failed with status {0}")]
     DownloadStatus(u16),
     #[error("media download failed")]
-    Download(#[source] Error),
+    Download(#[source] reqwest::Error),
     #[error("media download timed out")]
     DownloadTimeout(#[source] Elapsed),
 }
@@ -161,8 +159,8 @@ pub(crate) enum RedirectFault {
 }
 
 impl Repr {
-    pub(crate) fn download(error: impl Into<Error>) -> Self {
-        Self::Download(error.into())
+    pub(crate) fn download(error: reqwest::Error) -> Self {
+        Self::Download(error.without_url())
     }
 }
 
@@ -308,7 +306,6 @@ impl Error {
             | Repr::WebSocketUrl(_)
             | Repr::WebSocketScheme(_)
             | Repr::WebSocketSchemeRewrite(_)
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -331,7 +328,6 @@ impl Error {
             | Repr::WebSocketUrl(_)
             | Repr::WebSocketScheme(_)
             | Repr::WebSocketSchemeRewrite(_)
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::DownloadDisabled
             | Repr::DownloadTooLarge
@@ -389,7 +385,6 @@ impl Error {
             | Repr::HandshakeTimeout(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -431,7 +426,6 @@ impl Error {
             | Repr::HandshakeTimeout(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::DownloadDisabled
             | Repr::DownloadTooLarge
@@ -467,7 +461,6 @@ impl Error {
             | Repr::HandshakeTimeout(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -508,7 +501,6 @@ impl Error {
             | Repr::Handshake(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -547,7 +539,6 @@ impl Error {
             | Repr::HandshakeTimeout(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -586,7 +577,6 @@ impl Error {
             | Repr::HandshakeTimeout(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -625,7 +615,6 @@ impl Error {
             | Repr::HandshakeTimeout(_)
             | Repr::WebSocket(_)
             | Repr::WebSocketClosed
-            | Repr::RestrictedEgress
             | Repr::BlockedUrl
             | Repr::Resolve(_)
             | Repr::DownloadDisabled
@@ -783,7 +772,6 @@ mod tests {
     )]
     #[case::not_found(Repr::DownloadStatus(404), false)]
     #[case::blocked(Repr::BlockedUrl, false)]
-    #[case::restricted(Repr::RestrictedEgress, false)]
     #[case::disabled(Repr::DownloadDisabled, false)]
     #[case::too_large(Repr::DownloadTooLarge, false)]
     #[case::too_many_redirects(Repr::TooManyRedirects, false)]

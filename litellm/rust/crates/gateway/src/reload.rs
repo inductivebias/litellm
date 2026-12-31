@@ -1343,7 +1343,7 @@ mod tests {
             "general_settings:\n  database_url: postgresql://user:password@127.0.0.1:9/litellm\n",
         )
         .unwrap();
-        let resources = crate::Resources::build(&config).unwrap();
+        let resources = crate::Resources::build(&Config::default()).unwrap();
         let (pools, database) = crate::db::connect(&config, &resources.secrets, None)
             .await
             .unwrap()

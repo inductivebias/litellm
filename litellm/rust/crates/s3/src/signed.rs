@@ -92,9 +92,9 @@ pub async fn send(
     })
 }
 
-async fn with_read_timeout<T, E: Into<litellm_http::Error>>(
+async fn with_read_timeout<T>(
     limit: Option<Duration>,
-    pending: impl Future<Output = Result<T, E>>,
+    pending: impl Future<Output = Result<T, reqwest::Error>>,
 ) -> Result<T, SendError> {
     let finished = match limit {
         Some(limit) => tokio::time::timeout(limit, pending)
@@ -108,10 +108,9 @@ async fn with_read_timeout<T, E: Into<litellm_http::Error>>(
     finished.map_err(transport)
 }
 
-fn transport(error: impl Into<litellm_http::Error>) -> SendError {
-    let error = error.into();
+fn transport(error: reqwest::Error) -> SendError {
     let message = error.to_string();
-    if error.is_request() {
+    if error.is_builder() || error.is_redirect() {
         return SendError::Request(message);
     }
     let kind = if error.is_timeout() {
@@ -126,7 +125,7 @@ fn transport(error: impl Into<litellm_http::Error>) -> SendError {
     SendError::Transport { kind, message }
 }
 
-fn remote_protocol(error: &litellm_http::Error) -> bool {
+fn remote_protocol(error: &reqwest::Error) -> bool {
     let mut cause = std::error::Error::source(error);
     while let Some(current) = cause {
         if let Some(hyper) = current.downcast_ref::<hyper::Error>() {

@@ -261,7 +261,7 @@ mod tests {
             .send()
             .await
             .unwrap_err();
-        let error = Error::from(error);
+        let error = Error::from(litellm_http::Error::from(error));
 
         assert!(error.upstream_response().is_none());
         assert_eq!(error.http_status_code(), None);

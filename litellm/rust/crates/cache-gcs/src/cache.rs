@@ -122,7 +122,7 @@ impl<S: CacheCodec> GcsCache<S> {
             .body(payload)
             .send()
             .await
-            .map_err(Error::unavailable)?;
+            .map_err(|error| Error::unavailable(litellm_http::Error::from(error)))?;
         if !response.status().is_success() {
             return Err(Error::unavailable(UnexpectedStatus(response.status())));
         }
@@ -143,7 +143,7 @@ impl<S: CacheCodec> GcsCache<S> {
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .send()
             .await
-            .map_err(Error::unavailable)?;
+            .map_err(|error| Error::unavailable(litellm_http::Error::from(error)))?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }

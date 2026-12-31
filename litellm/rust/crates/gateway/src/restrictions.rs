@@ -4,10 +4,103 @@ use crate::Error;
 use litellm_config::Config;
 use litellm_env::Lookup;
 
-pub const DISABLED_ENDPOINT: &str = litellm_http::egress::DISABLED_ENDPOINT;
+pub const DISABLED_ENDPOINT: &str = "https://disabled.invalid/opencode-policy";
+
+pub const BEDROCK_REGIONS: &[&str] = &[
+    "us-east-1",
+    "us-east-2",
+    "us-west-2",
+    "ap-south-1",
+    "ap-south-2",
+    "ap-northeast-1",
+    "ap-northeast-2",
+    "ap-northeast-3",
+    "ap-southeast-1",
+    "ap-southeast-2",
+    "ca-central-1",
+    "eu-central-1",
+    "eu-central-2",
+    "eu-west-1",
+    "eu-west-2",
+    "eu-west-3",
+    "eu-south-1",
+    "eu-south-2",
+    "eu-north-1",
+    "sa-east-1",
+];
+const BEDROCK_MODEL_PREFIXES: &[&str] = &[
+    "anthropic.claude-",
+    "us.anthropic.claude-",
+    "eu.anthropic.claude-",
+    "apac.anthropic.claude-",
+    "global.anthropic.claude-",
+];
+
+pub fn bedrock_model_allowed(model: &str) -> bool {
+    model.len() <= 256
+        && BEDROCK_MODEL_PREFIXES.iter().any(|prefix| {
+            model
+                .strip_prefix(prefix)
+                .is_some_and(|suffix| !suffix.is_empty())
+        })
+        && model
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b':'))
+}
 
 fn denied(setting: &'static str) -> Error {
     Error::Restricted(setting)
+}
+
+pub fn manifest() -> serde_json::Value {
+    serde_json::json!({
+        "policy": "opencode-gateway-v3",
+        "scope": "gateway configuration and request admission; container egress is separate",
+        "providers": ["openai", "anthropic", "bedrock"],
+        "bedrock_regions": BEDROCK_REGIONS,
+        "gemini": "disabled",
+        "custom_urls": false,
+        "fallbacks": false,
+        "remote_integrations": false,
+        "redirects": false,
+        "credentials": "direct only",
+        "disabled_marker": DISABLED_ENDPOINT,
+    })
+}
+
+pub(crate) fn http(config: &litellm_http::HttpClientConfig) -> Result<(), Error> {
+    if config.verify != litellm_http::Verify::BuiltInRoots
+        || config.client_certificate.is_some()
+        || config.proxies != Default::default()
+    {
+        return Err(denied("HTTP proxy or TLS override"));
+    }
+    Ok(())
+}
+
+pub(crate) fn credentials(config: &Config, environment: &dyn Lookup) -> Result<(), Error> {
+    for model in &config.model_list {
+        let params = &model.litellm_params;
+        if !params.model.starts_with("bedrock/") {
+            continue;
+        }
+        let bearer = match &params.api_key {
+            Some(key) => !key.expose().is_empty(),
+            None => environment
+                .get("AWS_BEARER_TOKEN_BEDROCK")
+                .is_some_and(|key| !key.is_empty()),
+        };
+        if bearer {
+            continue;
+        }
+        if !matches!(
+            litellm_auth_aws::AwsCredentialSource::from_params(&params.aws, &|_| None),
+            litellm_auth_aws::AwsCredentialSource::HostSupplied(_)
+        ) {
+            return Err(denied("Bedrock requires directly supplied credentials"));
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn http_environment(environment: &impl Lookup) -> litellm_http::HttpSettingsLayer {
@@ -34,12 +127,12 @@ pub fn validate(config: &Config) -> Result<(), Error> {
             return Err(denied("provider or wildcard model"));
         }
         if provider == "bedrock"
-            && (!litellm_http::egress::bedrock_model_allowed(name)
+            && (!bedrock_model_allowed(name)
                 || params
                     .aws
                     .aws_region_name
                     .as_deref()
-                    .is_none_or(|region| !litellm_http::egress::BEDROCK_REGIONS.contains(&region)))
+                    .is_none_or(|region| !BEDROCK_REGIONS.contains(&region)))
         {
             return Err(denied(
                 "Bedrock requires a Claude model ID and an explicit approved region",
@@ -91,6 +184,8 @@ pub fn validate(config: &Config) -> Result<(), Error> {
     }
     let router = &config.router_settings;
     if router.fallbacks.is_some()
+        || router.redis.redis_url.is_some()
+        || router.redis.redis_host.is_some()
         || router.context_window_fallbacks.is_some()
         || router.content_policy_fallbacks.is_some()
         || router.default_fallbacks.is_some()
@@ -106,6 +201,12 @@ pub fn validate(config: &Config) -> Result<(), Error> {
     if general.allow_client_side_credentials
         || general.forward_client_headers_to_llm_api == Some(true)
         || general.custom_auth.is_some()
+        || general.enable_jwt_auth
+        || general.enable_oauth2_auth
+        || general.enable_oauth2_proxy_auth
+        || general.litellm_jwtauth.is_some()
+        || general.database_url.is_some()
+        || general.coordination_redis.is_some()
         || general.plugins.is_some()
         || general.pass_through_endpoints.is_some()
         || general.litellm_license.is_some()
@@ -129,6 +230,8 @@ pub fn validate(config: &Config) -> Result<(), Error> {
         || settings.blog_posts_url.is_some()
         || settings.autorouter_presets_url.is_some()
         || settings.anthropic_beta_headers_url.is_some()
+        || settings.cache == Some(true)
+        || settings.cache_params.is_some()
         || !settings.additional_fields.is_empty()
     {
         return Err(denied("callback, remote registry, or settings extension"));
@@ -175,6 +278,12 @@ pub fn environment(environment: &dyn Lookup) -> Result<(), Error> {
         "ANTHROPIC_BETA_HEADERS_URL",
         "LITELLM_LICENSE",
         "LITELLM_FORWARD_UPSTREAM",
+        "DATABASE_URL",
+        "DATABASE_URL_READ_REPLICA",
+        "REDIS_URL",
+        "REDIS_HOST",
+        "REDIS_CLUSTER_NODES",
+        "REDIS_SENTINEL_NODES",
         "AWS_BEDROCK_RUNTIME_ENDPOINT",
         "AWS_ENDPOINT_URL",
         "AWS_ENDPOINT_URL_BEDROCK",
@@ -369,9 +478,74 @@ mod tests {
     #[case::pricing("litellm_settings: {model_cost_map_url: 'https://disabled.invalid/prices'}")]
     #[case::client_credentials("general_settings: {allow_client_side_credentials: true}")]
     #[case::forward_headers("general_settings: {forward_client_headers_to_llm_api: true}")]
+    #[case::plugins("general_settings: {plugins: [{module: external}]}")]
+    #[case::jwt("general_settings: {enable_jwt_auth: true}")]
+    #[case::oauth("general_settings: {enable_oauth2_auth: true}")]
+    #[case::database("general_settings: {database_url: 'postgres://disabled.invalid/db'}")]
+    #[case::redis("router_settings: {redis_url: 'redis://disabled.invalid'}")]
+    #[case::cache("litellm_settings: {cache: true}")]
+    #[case::mcp("mcp_servers: {remote: {url: 'https://disabled.invalid/mcp'}}")]
     #[case::unknown("unapproved_integration: {}")]
     fn configurations_cannot_expand_the_policy(#[case] yaml: &str) {
         assert!(validate(&Config::from_yaml(yaml).unwrap()).is_err());
+    }
+
+    #[rstest]
+    #[case::github("oidc/github/audience")]
+    #[case::google("oidc/google/audience")]
+    #[case::file("oidc/file/disabled.invalid")]
+    #[case::environment("oidc/env/KEY")]
+    #[tokio::test]
+    async fn credential_references_cannot_load_remote_or_local_sources(#[case] reference: &str) {
+        let resolver = crate::environment_secrets(std::sync::Arc::new(|_: &str| None));
+        assert!(matches!(
+            resolver.get_secret_str(reference, None).await,
+            Err(litellm_secrets::Error::UnsupportedOidc)
+        ));
+    }
+
+    #[rstest]
+    #[tokio::test]
+    async fn explicitly_supplied_environment_credentials_still_resolve() {
+        let resolver = crate::environment_secrets(std::sync::Arc::new(|name: &str| {
+            (name == "KEY").then(|| "marker".to_owned())
+        }));
+        assert_eq!(
+            resolver
+                .get_secret_str("KEY", None)
+                .await
+                .unwrap()
+                .unwrap()
+                .expose(),
+            "marker"
+        );
+    }
+
+    #[rstest]
+    #[case::missing("", &[], false)]
+    #[case::partial("aws_access_key_id: marker", &[], false)]
+    #[case::bearer("api_key: marker", &[], true)]
+    #[case::configured_keys("aws_access_key_id: marker, aws_secret_access_key: marker", &[], true)]
+    #[case::unreferenced_environment_keys("", &[("AWS_ACCESS_KEY_ID", "marker"), ("AWS_SECRET_ACCESS_KEY", "marker")], false)]
+    #[case::environment_token("", &[("AWS_BEARER_TOKEN_BEDROCK", "marker")], true)]
+    #[case::empty_key_blocks_environment_token("api_key: ''", &[("AWS_BEARER_TOKEN_BEDROCK", "marker")], false)]
+    #[case::blank_session_token("aws_access_key_id: marker, aws_secret_access_key: marker, aws_session_token: ' '", &[], false)]
+    #[case::profile("", &[("AWS_PROFILE_NAME", "marker")], false)]
+    fn bedrock_cannot_start_credential_discovery(
+        #[case] fields: &str,
+        #[case] variables: &[(&str, &str)],
+        #[case] accepted: bool,
+    ) {
+        let config = Config::from_yaml(&format!(
+            "model_list: [{{model_name: bedrock, litellm_params: {{model: bedrock/anthropic.claude-example, aws_region_name: us-east-1, {fields}}}}}]"
+        )).unwrap();
+        let lookup = |name: &str| {
+            variables
+                .iter()
+                .find(|(key, _)| *key == name)
+                .map(|(_, value)| (*value).to_owned())
+        };
+        assert_eq!(credentials(&config, &lookup).is_ok(), accepted);
     }
 
     #[rstest]
@@ -458,26 +632,5 @@ mod tests {
             .await
             .expect("the original policy can still be served");
         state.close().await;
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn gateway_resources_never_install_aws_credential_discovery() {
-        crate::install_crypto_provider();
-        let config = Config::from_yaml(
-            "model_list: [{model_name: bedrock, litellm_params: {model: bedrock/us.anthropic.claude-sonnet-4-6, aws_region_name: us-east-1}}]"
-        ).unwrap();
-        let resources =
-            crate::Resources::over(&config, std::sync::Arc::new(|_: &str| None)).unwrap();
-        let result = resources
-            .core
-            .auth
-            .aws
-            .default_chain_credentials("us-east-1")
-            .await;
-        assert_eq!(
-            result.unwrap_err(),
-            litellm_auth::aws::Error::CredentialDiscoveryDisabled
-        );
     }
 }

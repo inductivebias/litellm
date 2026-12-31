@@ -60,7 +60,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     litellm_gateway::install_crypto_provider();
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--print-egress-policy"))
     {
-        println!("{}", litellm_http::egress::manifest());
+        println!("{}", litellm_gateway::restrictions::manifest());
         return Ok(());
     }
     let process = Process::from_env(std::env::vars_os())?;
@@ -618,7 +618,7 @@ mod tests {
     #[case::a_setting_the_rust_app_does_not_honor(
         "litellm_settings:\n  cache: true\n",
         StoredConfig::Unused,
-        "settings"
+        "configuration"
     )]
     #[case::a_config_the_rust_app_cannot_be_built_from(
         "general_settings:\n  coordination_redis:\n    host: coord\n    port: not-a-port\n",
@@ -682,7 +682,7 @@ mod tests {
     ) {
         litellm_gateway::install_crypto_provider();
         let config = Config::from_yaml(
-            "model_list:\n  - model_name: claude\n    litellm_params:\n      model: anthropic/claude-haiku-5-5\n      api_key: provider-key\ngeneral_settings:\n  master_key: gateway-key\n  supported_db_objects: [models]\n",
+            "model_list:\n  - model_name: claude\n    litellm_params:\n      model: anthropic/claude-haiku-5-5\n      api_key: provider-key\ngeneral_settings:\n  master_key: gateway-key\n",
         )
         .unwrap();
         let RustState { state, admit, .. } = rust_state(
@@ -811,7 +811,7 @@ mod tests {
     async fn status_for(front: Front, general: &str, request: Request) -> Option<StatusCode> {
         litellm_gateway::install_crypto_provider();
         let config = Config::from_yaml(&format!(
-            "model_list:\n  - model_name: claude\n    litellm_params:\n      model: anthropic/claude-haiku-5-5\n      api_key: provider-key\n      api_base: http://127.0.0.1:9\ngeneral_settings:\n  master_key: gateway-key\n{general}"
+            "model_list:\n  - model_name: claude\n    litellm_params:\n      model: anthropic/claude-haiku-5-5\n      api_key: provider-key\ngeneral_settings:\n  master_key: gateway-key\n{general}"
         ))
         .unwrap();
         let environment = Environment::default();
@@ -887,22 +887,6 @@ mod tests {
         assert_eq!(
             status_for(front, general, sent_from(peer, forwarded_for)).await,
             Some(StatusCode::FORBIDDEN)
-        );
-    }
-
-    #[rstest]
-    #[tokio::test]
-    async fn a_listed_address_is_served_in_rust(
-        #[values(Front::Nothing, Front::Python)] front: Front,
-    ) {
-        assert_eq!(
-            status_for(
-                front,
-                "  allowed_ips: [10.0.0.1]\n",
-                sent_from("10.0.0.1", None)
-            )
-            .await,
-            Some(StatusCode::INTERNAL_SERVER_ERROR)
         );
     }
 

@@ -377,11 +377,16 @@ mod tests {
             .iter()
             .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
             .collect();
-        Resources::over(
-            config,
+        let environment = Arc::new(litellm_config_load::ConfigEnvironment::new(
+            litellm_config_load::environment_values(&config.environment_variables).unwrap(),
             Arc::new(move |name: &str| environment.get(name).cloned()),
-        )
-        .unwrap()
+        ));
+        // Exercise the retained Redis adapter independently of standalone admission.
+        Resources {
+            environment: environment.clone(),
+            secrets: Arc::new(crate::environment_secrets(environment)),
+            ..Resources::over(&Config::default(), Arc::new(|_: &str| None)).unwrap()
+        }
     }
 
     async fn connect(

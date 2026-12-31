@@ -16,8 +16,7 @@ http.workspace = true
 litellm-core-utils.workspace = true
 litellm-error.workspace = true
 hyper-util.workspace = true
-percent-encoding.workspace = true
-reqwest = { workspace = true, features = ["form"] }
+reqwest.workspace = true
 rustls.workspace = true
 rustls-native-certs.workspace = true
 tokio-tungstenite.workspace = true

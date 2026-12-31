@@ -76,7 +76,7 @@ pub(crate) async fn http(
     let mut response = tokio::time::timeout(timeout, request.send())
         .await
         .map_err(litellm_http::Error::read_timeout)
-        .flatten()
+        .and_then(|sent| sent.map_err(litellm_http::Error::from))
         .map_err(transport)?;
     let status = response.status().as_u16();
     let etag = etag(response.headers());

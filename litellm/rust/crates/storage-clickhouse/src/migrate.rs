@@ -55,7 +55,8 @@ async fn execute_sql(
         .timeout(timeout)
         .body(sql.to_owned())
         .send()
-        .await?;
+        .await
+        .map_err(litellm_http::Error::from)?;
     if !response.status().is_success() {
         return Err(Error::SchemaFailed(response.status().as_u16()));
     }

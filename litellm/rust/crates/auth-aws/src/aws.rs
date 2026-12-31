@@ -62,11 +62,6 @@ impl Default for AwsAuthService {
 pub type WebIdentityTokenResolver = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 
 impl AwsAuthService {
-    /// Resolves supplied keys without profiles, subprocesses, metadata, or STS calls.
-    pub fn static_credentials_only() -> Self {
-        Self::new(Arc::new(StaticProviderLoader))
-    }
-
     fn new(loader: Arc<dyn ProviderLoader>) -> Self {
         Self {
             providers: Cache::builder().max_capacity(200).build(),
@@ -123,21 +118,6 @@ type ProviderFuture<'a> =
 
 trait ProviderLoader: Send + Sync {
     fn load(&self, config: AwsAuthConfig, flow: AwsAuthFlow) -> ProviderFuture<'_>;
-}
-
-struct StaticProviderLoader;
-
-impl ProviderLoader for StaticProviderLoader {
-    fn load(&self, config: AwsAuthConfig, flow: AwsAuthFlow) -> ProviderFuture<'_> {
-        Box::pin(async move {
-            match flow {
-                AwsAuthFlow::StaticKeys { .. } | AwsAuthFlow::SessionToken { .. } => {
-                    build_provider(config, flow, &NativeProviderLoader::default()).await
-                }
-                _ => Err(Error::CredentialDiscoveryDisabled),
-            }
-        })
-    }
 }
 
 #[derive(Clone, Default)]
@@ -1378,72 +1358,6 @@ mod tests {
     use crate::constants::{AWS_REGION, BEDROCK_SERVICE};
     use crate::error::StsFailure;
     use reqwest::header::CONTENT_TYPE;
-
-    #[rstest::rstest]
-    #[case::default_chain(AwsAuthConfig::default())]
-    #[case::profile(AwsAuthConfig { profile_name: Some("process-profile".into()), ..Default::default() })]
-    #[case::role(AwsAuthConfig { role_name: Some("role-marker".into()), ..Default::default() })]
-    #[case::federation(AwsAuthConfig { role_name: Some("role-marker".into()), web_identity_token: Some("token-marker".into()), session_name: Some("session-marker".into()), ..Default::default() })]
-    #[case::incomplete_keys(AwsAuthConfig { access_key_id: Some("access-marker".into()), ..Default::default() })]
-    #[tokio::test]
-    async fn restricted_auth_refuses_credential_discovery(#[case] config: AwsAuthConfig) {
-        let result = AwsAuthService::static_credentials_only()
-            .resolve_credentials(config, &|_| None)
-            .await;
-        assert_eq!(result.unwrap_err(), Error::CredentialDiscoveryDisabled);
-    }
-
-    #[rstest::rstest]
-    #[tokio::test]
-    async fn restricted_auth_also_refuses_the_direct_default_chain_entry_point() {
-        assert_eq!(
-            AwsAuthService::static_credentials_only()
-                .default_chain_credentials("us-east-1")
-                .await
-                .unwrap_err(),
-            Error::CredentialDiscoveryDisabled
-        );
-    }
-
-    #[rstest::rstest]
-    #[case::static_keys(false, false)]
-    #[case::temporary_keys(false, true)]
-    #[case::environment_keys(true, false)]
-    #[case::environment_temporary_keys(true, true)]
-    #[tokio::test]
-    async fn restricted_auth_resolves_supplied_keys_without_discovery(
-        #[case] environment_keys: bool,
-        #[case] temporary: bool,
-    ) {
-        let config = AwsAuthConfig {
-            region_name: Some("us-east-1".into()),
-            access_key_id: (!environment_keys).then(|| "access-marker".into()),
-            secret_access_key: (!environment_keys).then(|| "secret-marker".into()),
-            session_token: (!environment_keys && temporary).then(|| "session-marker".into()),
-            ..Default::default()
-        };
-        let environment = |name: &str| {
-            if !environment_keys {
-                return None;
-            }
-            match name {
-                AWS_ACCESS_KEY_ID => Some("access-marker".into()),
-                AWS_SECRET_ACCESS_KEY => Some("secret-marker".into()),
-                AWS_SESSION_TOKEN if temporary => Some("session-marker".into()),
-                _ => None,
-            }
-        };
-        let credentials = AwsAuthService::static_credentials_only()
-            .resolve_credentials(config, &environment)
-            .await
-            .unwrap();
-        assert_eq!(credentials.access_key_id(), "access-marker");
-        assert_eq!(credentials.secret_access_key(), "secret-marker");
-        assert_eq!(
-            credentials.session_token(),
-            temporary.then_some("session-marker")
-        );
-    }
 
     #[cfg(unix)]
     #[rstest::fixture]

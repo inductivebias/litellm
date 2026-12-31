@@ -18,10 +18,10 @@ pub enum HeaderPolicy<'a> {
 }
 
 pub fn with_headers(
-    builder: crate::RequestBuilder,
+    builder: reqwest::RequestBuilder,
     headers: &[(String, String)],
     policy: HeaderPolicy<'_>,
-) -> crate::RequestBuilder {
+) -> reqwest::RequestBuilder {
     headers
         .iter()
         .filter(|(name, _)| match policy {
@@ -38,15 +38,15 @@ pub fn with_headers(
         })
 }
 
-pub async fn http_request(request: crate::RequestBuilder) -> Result<reqwest::Response, Error> {
-    request.send().await
+pub async fn http_request(request: reqwest::RequestBuilder) -> Result<reqwest::Response, Error> {
+    Ok(request.send().await?)
 }
 
 pub async fn execute_http_request(
-    client: &crate::Client,
+    client: &reqwest::Client,
     request: reqwest::Request,
 ) -> Result<reqwest::Response, Error> {
-    client.execute(request).await
+    Ok(client.execute(request).await?)
 }
 
 pub fn header_pairs(headers: &reqwest::header::HeaderMap) -> Vec<(String, String)> {
@@ -161,7 +161,7 @@ mod tests {
         #[case] trace: bool,
     ) {
         let request = with_headers(
-            crate::Client::for_test().get("https://example.com"),
+            reqwest::Client::new().get("https://example.com"),
             &[
                 ("AuThOrIzAtIoN".into(), "Bearer token".into()),
                 ("X-Trace".into(), "first".into()),
@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn multipart_policy_leaves_content_headers_to_reqwest() {
         let request = with_headers(
-            crate::Client::for_test()
+            reqwest::Client::new()
                 .post("https://example.com")
                 .multipart(reqwest::multipart::Form::new().text("file", "abc")),
             &[

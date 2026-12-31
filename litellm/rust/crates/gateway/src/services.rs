@@ -389,8 +389,8 @@ mod tests {
             "REDIS_CIRCUIT_BREAKER_TIMEOUT_MIN_DURATION" => Some("0".to_owned()),
             _ => None,
         });
-        let resources =
-            crate::Resources::over(&config, environment).unwrap_or_else(|error| panic!("{error}"));
+        let resources = crate::Resources::over(&Config::default(), environment)
+            .unwrap_or_else(|error| panic!("{error}"));
         crate::redis::connect(&config, &resources, Some(services(store)))
             .await
             .unwrap_or_else(|error| panic!("{error}"))

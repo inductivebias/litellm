@@ -32,6 +32,7 @@ impl HttpConnector for ReqwestHttpClient {
             let request = litellm_http::outbound::from_http(request)
                 .map_err(|error| ConnectorError::other(error.into(), None))?;
             let response = client.execute(request).await.map_err(|error| {
+                let error = litellm_http::Error::from(error);
                 if error.is_timeout() {
                     ConnectorError::timeout(error.into())
                 } else {

@@ -171,7 +171,8 @@ impl GoogleSecretManager {
             .get(url)
             .headers(self.credentials.request_headers().await?)
             .send()
-            .await?;
+            .await
+            .map_err(litellm_http::Error::from)?;
         if response.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }

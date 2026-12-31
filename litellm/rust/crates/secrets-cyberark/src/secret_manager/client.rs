@@ -128,7 +128,8 @@ impl CyberArkSecretManager {
             context,
         )
         .send()
-        .await?;
+        .await
+        .map_err(litellm_http::Error::from)?;
         if !response.status().is_success() {
             return Err(Error::AuthStatus(response.status().as_u16()));
         }
