@@ -1,5 +1,19 @@
 # Rust gateway
 
+## Fork provider policy
+
+Gateway configurations may select OpenAI, Anthropic, or Bedrock. The provider must be explicit, either in the model prefix or `custom_llm_provider`. These checks run at boot and reload. Gemini support is separate work and remains unavailable in this PR.
+
+The `PROVIDERS` map in `src/resources.rs` is built once and passed into validation. Set a provider's entry to `true` to allow it. Missing or `false` entries are rejected. Changing this map does not add an inference adapter or route.
+
+Supply provider keys directly, including through `os.environ/NAME` references. Named credential indirection and provider `oidc/` keys are rejected. Existing request admission still requires an API key for OpenAI and Anthropic. Bedrock requires a bearer token (`api_key` or `AWS_BEARER_TOKEN_BEDROCK`) or explicit `aws_access_key_id` and `aws_secret_access_key`, optionally with `aws_session_token`. Profiles, role assumption, and automatic credential discovery cannot substitute for those Bedrock credentials. Set AWS keys through model parameters or their environment references, rather than relying on ambient AWS discovery.
+
+This is a configuration check, not an outbound firewall. HTTP clients, redirects, custom endpoints, fallback routing, and integrations retain upstream behavior. Restrict destinations at the container/network boundary and configure only the integrations you intend to use. `LITELLM_LOCAL_MODEL_COST_MAP=true` uses bundled pricing without a remote refresh.
+
+Run the Rust binary directly with `LITELLM_CONFIG`, `HOST`, and `PORT` set. Leave `LITELLM_FORWARD_*` unset to use standalone mode. This PR adds no inference routes. The existing standalone gateway serves Messages, while OpenAI Chat Completions and Gemini still need separate implementation.
+
+## Upstream usage
+
 The binary reads YAML from `LITELLM_CONFIG` and mounts configured MCP servers alongside inference routes. MCP startup requires a resolvable `general_settings.master_key`. Every MCP and REST request uses the gateway's shared authentication middleware
 
 ## Run MCP locally

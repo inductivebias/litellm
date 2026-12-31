@@ -1,5 +1,11 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("gateway model must name an enabled provider and a concrete model")]
+    ProviderNotAllowed,
+    #[error(
+        "gateway provider credentials must be supplied directly, without profiles or role discovery"
+    )]
+    DirectCredentialsRequired,
     #[error(transparent)]
     Http(#[from] litellm_http::Error),
     #[error(transparent)]

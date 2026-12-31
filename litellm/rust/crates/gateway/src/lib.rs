@@ -17,6 +17,7 @@ mod prompt_estimate;
 mod redis;
 mod reload;
 mod resources;
+mod restrictions;
 mod services;
 mod state;
 mod stored;
