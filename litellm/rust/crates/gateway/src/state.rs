@@ -31,6 +31,7 @@ use crate::{
         self, RustRows,
         auth::{AuthStore, JwtIo},
     },
+    license::build_license,
     periodic::{self, PeriodicJob},
 };
 
@@ -164,8 +165,7 @@ impl AppState {
             .unzip();
         let (auth_store, gateway_requests) = connected.unzip();
         let (gateway_requests, gateway_requests_flush) = gateway_requests.unzip();
-        // Disabled: license verification never makes an external request.
-        let entitlements = Arc::new(Entitlements::Community);
+        let entitlements = Arc::new(build_license(config, environment, resources).await);
         let jwt_client = resources.core.pool.client(
             &host::auth::jwt_client_config(&resources.http),
             litellm_http::ClientVariant::NoRedirect,
@@ -388,6 +388,7 @@ mod tests {
     use litellm_redis_testing::{RedisServer, eventually};
     use rstest::rstest;
     use serde_json::json;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     use super::*;
     use crate::host::auth::keys::Held;
@@ -414,32 +415,81 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unapproved_jwks_url_is_never_contacted() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
+    async fn a_jwks_url_that_redirects_is_not_followed() {
+        let app = axum::Router::new()
+            .route(
+                "/jwks.json",
+                axum::routing::get(|| async {
+                    (
+                        axum::http::StatusCode::FOUND,
+                        [(axum::http::header::LOCATION, "/moved.json")],
+                    )
+                }),
+            )
+            .route(
+                "/moved.json",
+                axum::routing::get(|| async { axum::Json(json!({"keys": []})) }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}/jwks.json", listener.local_addr().unwrap());
-        let config = Config::from_yaml(&format!(
-            "general_settings: {{enable_jwt_auth: true, litellm_jwtauth: {{jwt_auth_url: '{url}'}}}}"
-        )).unwrap();
-        assert!(matches!(
-            AppState::build(&config, &Environment::default()).await,
-            Err(Error::Restricted(_))
-        ));
-        assert_eq!(
-            listener.accept().unwrap_err().kind(),
-            std::io::ErrorKind::WouldBlock
-        );
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        let config = Config::from_yaml("model_list: []\n").unwrap();
+        let state = AppState::build(&config, &Environment::default())
+            .await
+            .unwrap();
+
+        let fetched = state.jwt_io.fetch_json(&url).await;
+
+        assert!(fetched.is_err(), "{fetched:?}");
+        state.close().await;
+    }
+
+    /// Serves an empty JWKS over TLS with a certificate no root signed, and answers its URL.
+    async fn self_signed_jwks() -> String {
+        let rcgen::CertifiedKey { cert, signing_key } =
+            rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+        let key = rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der()).unwrap();
+        let tls = rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(vec![cert.der().clone()], key)
+            .unwrap();
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(tls));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/jwks.json", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let Ok(mut stream) = acceptor.accept(stream).await else {
+                    continue;
+                };
+                let _ = stream.read(&mut [0; 1024]).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 12\r\nconnection: close\r\n\r\n{\"keys\": []}",
+                    )
+                    .await;
+                let _ = stream.shutdown().await;
+            }
+        });
+        url
     }
 
     #[tokio::test]
-    async fn turning_certificate_verification_off_is_refused_at_startup() {
+    async fn turning_certificate_verification_off_never_reaches_the_signing_keys() {
         crate::install_crypto_provider();
+        let url = self_signed_jwks().await;
         let config =
             Config::from_yaml("model_list: []\nlitellm_settings:\n  ssl_verify: false\n").unwrap();
-        assert!(matches!(
-            AppState::build(&config, &Environment::default()).await,
-            Err(Error::Restricted(_))
-        ));
+        let state = AppState::build(&config, &Environment::default())
+            .await
+            .unwrap();
+
+        let fetched = state.jwt_io.fetch_json(&url).await;
+
+        assert_eq!(
+            fetched.ok(),
+            Some(litellm_gateway_auth_core::JsonFetch::TransportFailed)
+        );
+        state.close().await;
     }
 
     #[rstest]
@@ -466,24 +516,13 @@ mod tests {
             .unwrap()
         };
         let hash = |token: &str| Token::new(token).hash();
-        let state = AppState::over(
-            &config(booted),
-            &Environment::default(),
-            &Resources::build(&Config::default()).unwrap(),
-        )
-        .await
-        .unwrap();
+        let state = AppState::build(&config(booted), &Environment::default())
+            .await
+            .unwrap();
         let keys = state.auth_store.clone().unwrap();
         assert!(keys.loaded(&hash("sk-first")).await.unwrap().is_some());
 
-        let next_config = Config {
-            general_settings: litellm_config::GeneralSettings {
-                database_url: None,
-                ..config(reloaded).general_settings
-            },
-            ..Config::default()
-        };
-        let next = state.next(&next_config).await.unwrap();
+        let next = state.next(&config(reloaded)).await.unwrap();
         assert!(keys.loaded(&hash("sk-second")).await.unwrap().is_some());
 
         assert_eq!(
@@ -499,7 +538,7 @@ mod tests {
     #[case::prometheus_system("litellm_settings:\n  service_callback: [prometheus_system]\n", true)]
     #[case::unset("", false)]
     #[tokio::test(flavor = "multi_thread")]
-    async fn service_callbacks_are_refused_while_default_database_and_redis_services_work(
+    async fn the_gateway_records_its_redis_and_database_calls_under_prometheus_system(
         #[case] settings: &str,
         #[case] recorded: bool,
     ) {
@@ -511,20 +550,9 @@ mod tests {
             redis.port()
         ))
         .unwrap();
-        if recorded {
-            assert!(matches!(
-                AppState::build(&config, &Environment::default()).await,
-                Err(Error::Restricted(_))
-            ));
-            return;
-        }
-        let state = AppState::over(
-            &config,
-            &Environment::default(),
-            &Resources::build(&Config::default()).unwrap(),
-        )
-        .await
-        .unwrap();
+        let state = AppState::build(&config, &Environment::default())
+            .await
+            .unwrap();
         state
             .redis
             .coordination
@@ -560,13 +588,9 @@ mod tests {
             redis.port()
         ))
         .unwrap();
-        let state = AppState::over(
-            &config,
-            &Environment::default(),
-            &Resources::build(&Config::default()).unwrap(),
-        )
-        .await
-        .unwrap();
+        let state = AppState::build(&config, &Environment::default())
+            .await
+            .unwrap();
         let counters = state.spend_logs.as_ref().unwrap().spend_counters().clone();
         let channel = CacheInvalidation::new(
             state.redis.coordination.clone().unwrap(),
@@ -613,13 +637,9 @@ mod tests {
             redis.port()
         ))
         .unwrap();
-        let state = AppState::over(
-            &config,
-            &Environment::default(),
-            &Resources::build(&Config::default()).unwrap(),
-        )
-        .await
-        .unwrap();
+        let state = AppState::build(&config, &Environment::default())
+            .await
+            .unwrap();
         let counters = state.spend_logs.as_ref().unwrap().spend_counters().clone();
         let committed = SpendCounter::Team {
             team_id: "t".to_owned(),

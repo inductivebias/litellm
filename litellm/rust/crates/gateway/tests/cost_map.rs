@@ -1,10 +1,6 @@
 //! The Rust app boots on the bundled cost map and reads the remote one once a refresh installs
 //! it.
 
-// Disabled remote pricing integration; policy rejection is covered in restrictions::tests.
-// Marker: https://disabled.invalid/model-catalog
-#![cfg(any())]
-
 use std::sync::Arc;
 use std::time::Duration;
 

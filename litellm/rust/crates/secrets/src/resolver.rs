@@ -20,7 +20,7 @@ pub enum FailurePolicy {
 pub struct SecretResolver {
     state: Arc<SecretManagerState>,
     environment: Arc<dyn Lookup + Send + Sync>,
-    oidc: Option<OidcResolver>,
+    oidc: OidcResolver,
     failure_policy: FailurePolicy,
     python_compatible: bool,
 }
@@ -34,19 +34,9 @@ impl SecretResolver {
         Self {
             state,
             environment,
-            oidc: Some(oidc),
+            oidc,
             failure_policy: FailurePolicy::default(),
             python_compatible: false,
-        }
-    }
-
-    pub fn environment_only(environment: Arc<dyn Lookup + Send + Sync>) -> Self {
-        Self {
-            state: Arc::new(SecretManagerState::default()),
-            environment,
-            oidc: None,
-            failure_policy: FailurePolicy::EnvironmentFallback,
-            python_compatible: true,
         }
     }
 
@@ -101,8 +91,6 @@ impl SecretResolver {
         match self.state.route(name.try_into()?) {
             Route::Oidc(reference) => self
                 .oidc
-                .as_ref()
-                .ok_or(Error::UnsupportedOidc)?
                 .read(reference, self.environment.as_ref())
                 .await
                 .map(|value| value.map(Secret::String)),

@@ -1720,7 +1720,7 @@ mod tests {
 
     /// One gateway pod as `AppState` builds its auth for `config`, over the database `held`.
     async fn pod_for(config: &Config, held: &Held) -> Auth<RustRows> {
-        let resources = crate::Resources::build(&Config::default()).unwrap();
+        let resources = crate::Resources::build(config).unwrap();
         let clients = crate::redis::connect(config, &resources, None)
             .await
             .unwrap();
@@ -1821,7 +1821,7 @@ mod tests {
         let held = holding(json!({})).await;
         let config = coordinated(&redis, shared);
         let gateway = pod_for(&config, &held).await;
-        let resources = crate::Resources::build(&Config::default()).unwrap();
+        let resources = crate::Resources::build(&config).unwrap();
         let clients = crate::redis::connect(&config, &resources, None)
             .await
             .unwrap();
@@ -1851,7 +1851,7 @@ mod tests {
     async fn a_key_read_from_redis_is_kept_in_memory_as_long_as_python_keeps_it() {
         let redis = RedisServer::start().await.unwrap();
         let config = sharing(&redis);
-        let resources = crate::Resources::build(&Config::default()).unwrap();
+        let resources = crate::Resources::build(&config).unwrap();
         let clients = crate::redis::connect(&config, &resources, None)
             .await
             .unwrap();

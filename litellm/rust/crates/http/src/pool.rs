@@ -33,7 +33,6 @@ struct PooledClient {
 type Clients = HashMap<(HttpClientConfig, ClientVariant), PooledClient>;
 
 pub struct HttpClientPool {
-    follow_redirects: bool,
     media_resolver: Arc<dyn Resolve>,
     ttl: Duration,
     clients: Mutex<Clients>,
@@ -44,16 +43,8 @@ impl HttpClientPool {
         Self::with_ttl(media_resolver, CLIENT_TTL)
     }
 
-    pub fn without_redirects(media_resolver: Arc<dyn Resolve>) -> Self {
-        Self {
-            follow_redirects: false,
-            ..Self::new(media_resolver)
-        }
-    }
-
     pub fn with_ttl(media_resolver: Arc<dyn Resolve>, ttl: Duration) -> Self {
         Self {
-            follow_redirects: true,
             media_resolver,
             ttl,
             clients: Mutex::default(),
@@ -111,13 +102,6 @@ impl HttpClientPool {
         variant: ClientVariant,
         builder: reqwest::ClientBuilder,
     ) -> reqwest::ClientBuilder {
-        let builder = if self.follow_redirects {
-            builder
-        } else {
-            builder
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-        };
         match variant {
             ClientVariant::Provider => builder,
             ClientVariant::Undecoded => builder.no_gzip().no_deflate().no_brotli().no_zstd(),
@@ -172,45 +156,6 @@ mod tests {
 
     use super::*;
     use crate::{ClientIdentity, HttpSettings, Resolution, Verify};
-
-    #[rstest::rstest]
-    #[case::provider(ClientVariant::Provider)]
-    #[case::undecoded(ClientVariant::Undecoded)]
-    #[tokio::test]
-    async fn a_pool_without_redirects_returns_the_first_response(#[case] variant: ClientVariant) {
-        let (upstream, _, requests) = serve("HTTP/1.1 302 Found").await;
-        let pool = HttpClientPool::without_redirects(Arc::new(FixedResolver(upstream)));
-        let response = get(
-            &pool,
-            &config("a"),
-            variant,
-            &format!("http://{upstream}/first"),
-        )
-        .await;
-        assert_eq!(response.status(), 302);
-        assert_eq!(requests.lock().unwrap().len(), 1);
-    }
-
-    #[rstest::rstest]
-    #[tokio::test]
-    async fn a_pool_without_redirects_bypasses_configured_proxies() {
-        let (upstream, _, _) = serve("HTTP/1.1 204 No Content").await;
-        let (proxy, connections, _) = serve("HTTP/1.1 502 Bad Gateway").await;
-        let config = HttpClientConfig {
-            proxies: proxied_through(&format!("http://{proxy}")),
-            ..config("a")
-        };
-        let pool = HttpClientPool::without_redirects(Arc::new(FixedResolver(upstream)));
-        let response = get(
-            &pool,
-            &config,
-            ClientVariant::Provider,
-            &format!("http://{upstream}/"),
-        )
-        .await;
-        assert_eq!(response.status(), 204);
-        assert_eq!(connections.load(Ordering::SeqCst), 0);
-    }
 
     struct FixedResolver(SocketAddr);
 

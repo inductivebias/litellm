@@ -6,8 +6,8 @@ use litellm_config::Config;
 use litellm_config_load::{ConfigEnvironment, environment_values};
 use litellm_env::{Lookup, ProcessEnvironment};
 use litellm_http::{
-    HttpClientConfig, HttpClientPool, HttpSettings, HttpSettingsLayer, Resolution, SslVerify,
-    media::PublicDnsResolver,
+    ClientVariant, HttpClientConfig, HttpClientPool, HttpSettings, HttpSettingsLayer, Resolution,
+    SslVerify, media::PublicDnsResolver,
 };
 use litellm_inference::resources::CoreResources;
 use litellm_secrets::SecretResolver;
@@ -19,7 +19,7 @@ use crate::Error;
 pub struct Resources {
     /// The config's `environment_variables` in front of the process environment, as the proxy exports them.
     pub environment: Arc<dyn Lookup + Send + Sync>,
-    /// Direct environment values; remote secret providers are disabled.
+    /// `get_secret` over `environment`: OIDC, the secret manager, then the environment.
     pub secrets: Arc<SecretResolver>,
     pub http: HttpClientConfig,
     pub core: CoreResources,
@@ -32,12 +32,11 @@ impl Resources {
 
     /// The resources of `config` over `process` as the process environment.
     ///
-    /// The pool lives as long as the process. Configuration must supply direct credentials
-    /// before a request can use the shared authentication services.
+    /// Provider auth resolves an `oidc/` AWS web identity token, for Bedrock and for Claude on
+    /// Vertex AI's AWS federation, through the secrets of this first config, as Python's
+    /// `get_secret` does. Like the client pool, it lives as long as the process.
     pub fn over(config: &Config, process: Arc<dyn Lookup + Send + Sync>) -> Result<Self, Error> {
-        let pool = Arc::new(HttpClientPool::without_redirects(Arc::new(
-            PublicDnsResolver,
-        )));
+        let pool = Arc::new(HttpClientPool::new(Arc::new(PublicDnsResolver)));
         let unauthenticated = Self::sharing(config, process, CoreResources::new(pool.clone()))?;
         let auth = AuthServices::with_web_identity_tokens(Arc::new(SecretWebIdentityTokens(
             unauthenticated.secrets.clone(),
@@ -58,17 +57,15 @@ impl Resources {
         process: Arc<dyn Lookup + Send + Sync>,
         core: CoreResources,
     ) -> Result<Self, Error> {
-        crate::restrictions::validate(config)?;
         let environment: Arc<dyn Lookup + Send + Sync> = Arc::new(ConfigEnvironment::new(
             environment_values(&config.environment_variables)?,
             process,
         ));
-        crate::restrictions::environment(&*environment)?;
-        crate::restrictions::credentials(config, &*environment)?;
+        crate::restrictions::validate(config, &*environment)?;
         let lookup = |name: &str| environment.get(name);
         let settings = &config.litellm_settings;
         let http_settings = HttpSettings::from_layers([
-            crate::restrictions::http_environment(&lookup),
+            HttpSettingsLayer::from_environment(&lookup),
             HttpSettingsLayer {
                 ssl_verify: settings.ssl_verify.as_ref().map(|value| match value {
                     litellm_config::Spelled::Value(true) => SslVerify::Enabled,
@@ -87,8 +84,8 @@ impl Resources {
             },
         ]);
         let http = Resolution::from(&http_settings).config;
-        crate::restrictions::http(&http)?;
-        let secrets = Arc::new(crate::environment_secrets(environment.clone()));
+        let client = core.pool.client(&http, ClientVariant::Provider)?;
+        let secrets = Arc::new(crate::environment_secrets(environment.clone(), client));
         Ok(Self {
             environment,
             secrets,
@@ -139,13 +136,20 @@ mod tests {
 
     #[rstest]
     #[tokio::test]
-    async fn oidc_credential_references_cannot_trigger_a_lookup() {
+    async fn an_oidc_web_identity_token_reads_the_source_it_names() {
         let config =
             Config::from_yaml("environment_variables:\n  WEB_TOKEN: federated-token\n").unwrap();
         let resources = Resources::over(&config, Arc::new(NoProcessEnvironment)).unwrap();
         let tokens = SecretWebIdentityTokens(resources.secrets.clone());
 
-        let token = tokens.web_identity_token("oidc/env/WEB_TOKEN").await;
-        assert!(token.is_err());
+        let token = tokens
+            .web_identity_token("oidc/env/WEB_TOKEN")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            token.map(|token| token.expose().to_owned()).as_deref(),
+            Some("federated-token")
+        );
     }
 }

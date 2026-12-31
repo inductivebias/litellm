@@ -2,15 +2,13 @@ mod admit;
 mod boot;
 mod callbacks;
 mod config_sync;
-// Disabled: remote pricing/catalog integration. Marker: https://disabled.invalid/model-catalog
-// mod cost_map;
+mod cost_map;
 mod db;
 mod error;
 mod gateway_requests;
 mod health;
 pub mod host;
-// Disabled: external license service. Marker: https://disabled.invalid/license
-// mod license;
+mod license;
 mod live;
 mod mcp_servers;
 pub mod middleware;
@@ -19,7 +17,7 @@ mod prompt_estimate;
 mod redis;
 mod reload;
 mod resources;
-pub mod restrictions;
+mod restrictions;
 mod services;
 mod state;
 mod stored;
@@ -38,7 +36,7 @@ pub use callbacks::{
     spend_log::{SpendLog, SpendLogs},
     standard_logging,
 };
-// pub use cost_map::CostMapRefresh;
+pub use cost_map::CostMapRefresh;
 pub use error::Error;
 pub use gateway_requests::{Category, GatewayRequests};
 pub use host::auth::JwtIo;
@@ -63,27 +61,40 @@ use litellm_config::{Config, Environment};
 use litellm_cost::adjust::{CostConfig, Discounts};
 use litellm_env::{Lookup, ProcessEnvironment};
 use litellm_gateway_inference::RoutingCache;
+use litellm_http::{
+    ClientVariant, HttpClientPool, HttpSettings, HttpSettingsLayer, Resolution,
+    media::PublicDnsResolver,
+};
 use litellm_model_catalog::{BUNDLED_REGISTRY, Catalog};
 use litellm_redis_store::{Remote, active_teams::ActiveTeams, rate_limits::RateLimits};
 use litellm_router_core::registry::DeploymentFilter;
-use litellm_secrets::SecretResolver;
+use litellm_secrets::{OidcResolver, SecretManagerState, SecretResolver};
 
 use crate::services::ProviderCalls;
 
 /// The config at `path`, its `os.environ/` references read from the process environment, with
 /// the config the proxy stores in its database layered in when `store_model_in_db` is on.
 pub async fn load_config(path: impl AsRef<Path>) -> Result<Loaded, Error> {
-    restrictions::environment(&ProcessEnvironment)?;
+    let pool = HttpClientPool::new(Arc::new(PublicDnsResolver));
+    let lookup = |name: &str| std::env::var(name).ok();
+    let settings = HttpSettings::from_layers([HttpSettingsLayer::from_environment(&lookup)]);
+    let client = pool.client(&Resolution::from(&settings).config, ClientVariant::Provider)?;
     Box::pin(stored::load(
         path.as_ref(),
-        Arc::new(|| environment_secrets(Arc::new(ProcessEnvironment))),
+        Arc::new(move || environment_secrets(Arc::new(ProcessEnvironment), client.clone())),
     ))
     .await
 }
 
-pub(crate) fn environment_secrets(environment: Arc<dyn Lookup + Send + Sync>) -> SecretResolver {
-    // Remote secret/OIDC resolution is disabled: https://disabled.invalid/remote-credentials
-    SecretResolver::environment_only(environment)
+pub(crate) fn environment_secrets(
+    environment: Arc<dyn Lookup + Send + Sync>,
+    client: litellm_http::Client,
+) -> SecretResolver {
+    SecretResolver::new_python_compatible(
+        Arc::new(SecretManagerState::default()),
+        environment,
+        OidcResolver::new(client),
+    )
 }
 
 /// The inference routes of a config, and the limiter that counts their calls against each key's
@@ -146,7 +157,7 @@ pub(crate) async fn inference_over(
     redis: &RedisClients,
     counters: Arc<RateLimits>,
     spend_log: Option<&SpendLog>,
-    _flushes: &FlushSupervisor,
+    flushes: &FlushSupervisor,
     metrics: Option<&Arc<Metrics>>,
     services: Option<Arc<Services>>,
 ) -> Result<Inference, Error> {
@@ -166,8 +177,7 @@ pub(crate) async fn inference_over(
         ModelCapacity::new(read, counters, active, router.clone())
     });
     let budget_check = spend_log.map(|spend_log| spend_log.budget_check(free));
-    // Disabled: S3 logging. Marker: https://disabled.invalid/s3-log
-    // let s3_log = callbacks::s3_log::build(config, resources, variables, _flushes).await?;
+    let s3_log = callbacks::s3_log::build(config, resources, variables, flushes).await?;
     let configured = in_config_order(
         config,
         model_capacity
@@ -178,7 +188,7 @@ pub(crate) async fn inference_over(
                     capacity.to_registered(),
                 )
             })
-            // .chain(s3_log.map(|s3_log| (litellm_callbacks_s3_log::NAME, s3_log)))
+            .chain(s3_log.map(|s3_log| (litellm_callbacks_s3_log::NAME, s3_log)))
             .chain(
                 metrics
                     .filter(|_| {

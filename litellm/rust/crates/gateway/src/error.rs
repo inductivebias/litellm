@@ -1,9 +1,11 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
+    #[error("gateway models must explicitly select OpenAI, Anthropic, or Bedrock")]
+    ProviderNotAllowed,
     #[error(
-        "OpenCode policy rejects {0}; disabled integration marker: https://disabled.invalid/opencode-policy"
+        "gateway provider credentials must be supplied directly, without profiles or role discovery"
     )]
-    Restricted(&'static str),
+    DirectCredentialsRequired,
     #[error(transparent)]
     Http(#[from] litellm_http::Error),
     #[error(transparent)]
