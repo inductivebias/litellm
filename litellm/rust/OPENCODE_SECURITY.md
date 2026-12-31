@@ -41,7 +41,8 @@ model_list:
       aws_region_name: us-east-1
       aws_access_key_id: os.environ/AWS_ACCESS_KEY_ID
       aws_secret_access_key: os.environ/AWS_SECRET_ACCESS_KEY
-      # Supply AWS_SESSION_TOKEN too when using temporary session credentials.
+      # For temporary credentials, also set:
+      # aws_session_token: os.environ/AWS_SESSION_TOKEN
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
 ```

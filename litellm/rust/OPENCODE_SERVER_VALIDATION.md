@@ -1,51 +1,45 @@
 # Rust gateway server qualification
 
-The standalone Rust gateway was tested on an existing GKE services node on 2026-12-30. The qualification used temporary pods in an existing smoke-test namespace and authenticated Kubernetes port forwarding. It did not use the older Python pilot or a local substitute for the provider APIs.
-
-The tested product commit is `83a00501e8ccd7bc459fa9ae657db03d30cc541e`. The subsequent source change strengthens an inline Rust test for fully configured forwarding. A rebuild after that change produced a byte-identical runtime executable.
+The narrowed standalone gateway was tested on an existing GKE services node on 2026-12-31, using a temporary pod in an existing smoke-test namespace. All **38 checks passed** and the pod was deleted. The test used authenticated Kubernetes port forwarding and actual provider APIs.
 
 | Artifact | Identity |
 | --- | --- |
-| Container image | `sha256:7adda6db0c75e297759691287698a30a9cae082096490c1709df882698491fbc` |
-| Runtime executable | `e6d5a1676ca48915b101e556b980e17c4082c5d4502ff8c04987714d7b78edd6` |
-| Enforced policy | `opencode-restricted-v2` |
-| Runtime base | Pinned Debian Bookworm slim |
-| Build profile | Debug build with debug symbols removed |
+| Product commit | `89383c1064054f488c694b1b617b0cdd887c1ab4` |
+| Image digest | `sha256:87e3608c515fb8307e37ead61bcf1486ef0b0a498bff30b62f45d5ddfe8f2e24` |
+| Executable SHA-256 | `a9765d134f8efcba3626916b6de5d1ab10f01d19eebb6605a0ce1e71c2043699` |
+| Gateway policy | `opencode-gateway-v3` |
+| Build | Debug binary with debug symbols removed; pinned Debian Bookworm slim |
 
-The image contained no Python, pip, or uv executable. The server process check found the Rust gateway, the bounded test sleeper, and the shell used to inspect them. No Python proxy, Python SDK, or Python test harness was started. The PR changes no Python source files.
+The image contained no Python, pip or uv executable. The process check found the Rust gateway, the test sleeper and the inspection shell. No Python application code, proxy, SDK or application test harness was used.
 
-Provider credentials were read from existing Secret Manager versions into the test client's memory and passed through standard input to the Rust process environment. They were not put in the image, pod manifest, command arguments, Git, or test receipts. The gateway key was generated for the test and discarded with the pod.
+Approved credentials were read from existing Secret Manager versions into client memory and passed through standard input to the Rust process environment. They were absent from the image, pod manifest, command arguments, Git and receipts. The gateway master key was generated for this test.
 
 ## Results
 
-There were 32 distinct passing checks across the runtime run and a targeted startup-rejection rerun. The rerun checked the CLI's actual error representation and supplied all required forwarding settings. No runtime implementation change was needed.
-
 | Check | Observed result |
 | --- | --- |
-| Image executable and policy | Expected SHA-256 and policy matched on the node |
-| Python runtime and process checks | Absent |
-| Unauthenticated liveliness and readiness probes | 200 |
-| Claude Messages, JSON | 200 with text and usage |
-| Claude Messages, SSE | 200 with content and terminal `message_stop` |
-| Claude custom tool | 200 with `echo` tool use |
-| Claude streamed custom tool | 200 with tool use, JSON deltas, and `message_stop` |
-| Missing caller authentication | Refused with 501 `credential` |
-| Unknown, Gemini, or other Bedrock models | Refused with 501 `model` |
-| Request URL, fallback, metadata, AWS-region, AWS-endpoint, and hosted-tool overrides | Refused with 501 `body` |
-| Bedrock bearer and signed-key requests, JSON and streaming | Reached AWS and received 403 for dummy credentials |
-| Bedrock without credentials, JSON and streaming | Failed locally with credential discovery disabled |
-| Custom URL, fallback, Gemini, Bedrock endpoint, and AWS profile configuration | Startup refused with `Restricted` |
-| Fully configured Python-forwarding mode | Startup refused with `Restricted("Python forwarding mode")` |
-| Health after the rejected requests | 200 |
+| Executable hash and policy | Matched the tested artifact |
+| Liveliness and readiness | 200 |
+| Claude Messages JSON, SSE, tools and streamed tools | 200, with usage, tool use and terminal stream events |
+| Missing authentication | Refused with 501 credential |
+| Unknown, Gemini and unapproved Bedrock models | Refused with 501 model |
+| URL, fallback, metadata, AWS-region/endpoint, remote-media and hosted-tool overrides | Refused with 501 body |
+| Bedrock bearer and explicit signed-key requests, JSON and streaming | AWS 403 for deliberate dummy credentials |
+| Missing Bedrock credentials and unset environment references | Startup refused before credential discovery |
+| Plugins, MCP, external database/cache configuration | Startup refused |
+| OIDC credential references | Refused before remote resolution |
+| Custom URL, fallback, Gemini, Bedrock endpoint and AWS profile configuration | Startup refused |
+| Fully configured Python forwarding | Startup refused |
+| Final health and pod cleanup | 200; pod deletion verified |
 
-The configured live Claude model was `anthropic/claude-sonnet-5-6`. The Bedrock authentication probes used `bedrock/us.anthropic.claude-sonnet-4-6` in `us-east-1`. Tests used shell and Node HTTP clients against the Rust process. They did not invoke Python application code.
+The live Claude model was `anthropic/claude-sonnet-5-6`. Bedrock probes used `bedrock/us.anthropic.claude-sonnet-4-6` in `us-east-1`. Clients used Node and shell.
 
-## Cleanup and scope
+## Scope and remaining blockers
 
-All qualification pods were deleted, and a final label-based query confirmed none remained. Each pod had a 30-minute deadline, requested 250 millicores and 512 MiB, and was limited to one CPU and 1 GiB. The container ran as a non-root user with a read-only root filesystem, dropped capabilities, and no mounted service-account token. Existing services, node-pool scaling, IAM, and network policies were not changed.
+No authorized AWS credential was available, so this does not prove successful Bedrock generation. Native OpenAI gateway routing remains unimplemented: the Chat Completions probe returned 501. The public IAP edge, interactive OpenCode client, durable accounting, permanent deployment, release performance and production network restrictions are not qualified by this test.
 
-This qualifies the Rust gateway's functional behavior on a real cluster node. It does not qualify the planned public IAP edge, OpenCode interactive client, durable accounting, production network allowlist, release-build performance, or a permanent deployment.
+Each temporary pod had a 30-minute deadline, requested 250m CPU and 512 MiB, and was limited to one CPU and 1 GiB. It ran as a non-root user with a read-only root filesystem, dropped capabilities and no service-account token mount. Existing workloads, node-pool scaling, IAM and network policies were unchanged.
 
-Successful Bedrock generation remains untested because no authorized AWS credential was available. Dummy-token rejection proves transport and authentication routing, not generation. Native OpenAI gateway routes remain unimplemented, with `/v1/chat/completions` returning 501. Neither limitation is bypassed through Python.
+This report supersedes the earlier shared-HTTP-firewall qualification. The gateway now has configuration/request restrictions, redirect prevention and direct credential checks; it is not a process-wide network sandbox. Container egress is a separate requirement.
 
-The [PR](https://github.com/inductivebias/litellm/pull/1) contains the reproduction client, runtime configuration, commands, and remaining live-test blockers. See [the full validation record](OPENCODE_VALIDATION.md) for the 1,963 Rust tests and workspace lint results.
+The [PR](https://github.com/inductivebias/litellm/pull/1) contains the reproduction client, image configuration, commands and blockers. See [Rust validation](OPENCODE_VALIDATION.md) for the 1,672 passing tests and workspace lint results.
