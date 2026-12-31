@@ -1,5 +1,7 @@
 //! Provider and credential checks for gateway configurations at boot and reload.
 
+use std::collections::HashMap;
+
 use litellm_auth_aws::AwsCredentialSource;
 use litellm_config::Config;
 use litellm_core_utils::get_llm_provider_logic::LlmProviders;
@@ -8,7 +10,11 @@ use litellm_inference::provider::resolve_llm_provider;
 
 use crate::Error;
 
-pub(crate) fn validate(config: &Config, environment: &dyn Lookup) -> Result<(), Error> {
+pub(crate) fn validate(
+    config: &Config,
+    environment: &dyn Lookup,
+    providers: &HashMap<&str, bool>,
+) -> Result<(), Error> {
     for model in &config.model_list {
         let params = &model.litellm_params;
         let resolved = resolve_llm_provider(
@@ -17,10 +23,9 @@ pub(crate) fn validate(config: &Config, environment: &dyn Lookup) -> Result<(), 
             "messages",
         )
         .map_err(|_| Error::ProviderNotAllowed)?;
-        if !matches!(
-            resolved.provider,
-            LlmProviders::Openai | LlmProviders::Anthropic | LlmProviders::Bedrock
-        ) || resolved.model.is_empty()
+        let provider: &str = resolved.provider.into();
+        if providers.get(provider) != Some(&true)
+            || resolved.model.is_empty()
             || resolved.model.contains('*')
         {
             return Err(Error::ProviderNotAllowed);
@@ -64,7 +69,7 @@ mod tests {
     use rstest::rstest;
 
     use super::*;
-    use crate::Resources;
+    use crate::{Resources, resources::PROVIDERS};
 
     fn config(params: &str) -> Config {
         Config::from_yaml(&format!(
@@ -87,7 +92,7 @@ mod tests {
     #[case::wildcard("model: openai/*", false)]
     #[case::empty_model("model: 'openai/'", false)]
     fn checks_the_effective_provider(#[case] params: &str, #[case] accepted: bool) {
-        let result = validate(&config(params), &|_: &str| None);
+        let result = validate(&config(params), &|_: &str| None, &PROVIDERS);
         assert_eq!(result.is_ok(), accepted);
         if !accepted {
             assert!(matches!(result, Err(Error::ProviderNotAllowed)));
@@ -141,7 +146,7 @@ mod tests {
                 .filter(|(key, _)| *key == name)
                 .map(|(_, value)| value.to_owned())
         };
-        let result = validate(&config, &environment);
+        let result = validate(&config, &environment, &PROVIDERS);
         assert_eq!(result.is_ok(), accepted);
         if !accepted {
             assert!(matches!(result, Err(Error::DirectCredentialsRequired)));
@@ -155,6 +160,7 @@ mod tests {
         let result = validate(
             &config(&format!("model: anthropic/test-model, {params}")),
             &|_: &str| None,
+            &PROVIDERS,
         );
         assert!(matches!(result, Err(Error::DirectCredentialsRequired)));
     }
@@ -176,6 +182,26 @@ mod tests {
         let config = Config::from_yaml(
             "model_list:\n  - model_name: selected\n    litellm_params:\n      model: anthropic/test-model\n      api_key: test-token\n      api_base: https://example.invalid\nrouter_settings:\n  fallbacks: [{selected: [backup]}]\nlitellm_settings:\n  callbacks: [s3]\ngeneral_settings:\n  database_url: postgresql://localhost/test\n",
         ).unwrap();
-        assert!(validate(&config, &|_: &str| None).is_ok());
+        assert!(validate(&config, &|_: &str| None, &PROVIDERS).is_ok());
+    }
+
+    #[rstest]
+    #[case::enabled(Some(true), true)]
+    #[case::disabled(Some(false), false)]
+    #[case::missing(None, false)]
+    fn uses_the_supplied_provider_map(#[case] enabled: Option<bool>, #[case] accepted: bool) {
+        let providers = enabled
+            .map(|value| ("anthropic", value))
+            .into_iter()
+            .collect();
+        let result = validate(
+            &config("model: anthropic/test-model"),
+            &|_: &str| None,
+            &providers,
+        );
+        assert_eq!(result.is_ok(), accepted);
+        if !accepted {
+            assert!(matches!(result, Err(Error::ProviderNotAllowed)));
+        }
     }
 }

@@ -1,6 +1,6 @@
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
-    #[error("gateway models must explicitly select OpenAI, Anthropic, or Bedrock")]
+    #[error("gateway model must name an enabled provider and a concrete model")]
     ProviderNotAllowed,
     #[error(
         "gateway provider credentials must be supplied directly, without profiles or role discovery"

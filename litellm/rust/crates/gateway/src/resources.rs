@@ -1,4 +1,7 @@
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock},
+};
 
 use litellm_auth::AuthServices;
 use litellm_auth_aws::{WebIdentityTokenFuture, WebIdentityTokenSource};
@@ -13,6 +16,9 @@ use litellm_inference::resources::CoreResources;
 use litellm_secrets::SecretResolver;
 
 use crate::Error;
+
+pub(crate) static PROVIDERS: LazyLock<HashMap<&str, bool>> =
+    LazyLock::new(|| HashMap::from([("openai", true), ("anthropic", true), ("bedrock", true)]));
 
 /// What inference, Redis and the database are all built from, made once per config.
 #[derive(Clone)]
@@ -61,7 +67,7 @@ impl Resources {
             environment_values(&config.environment_variables)?,
             process,
         ));
-        crate::restrictions::validate(config, &*environment)?;
+        crate::restrictions::validate(config, &*environment, &PROVIDERS)?;
         let lookup = |name: &str| environment.get(name);
         let settings = &config.litellm_settings;
         let http_settings = HttpSettings::from_layers([
