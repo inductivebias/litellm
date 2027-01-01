@@ -327,12 +327,30 @@ pub fn standard_logging_payload(
             )
         })
         .transpose()?;
-    let usage = match &response {
-        Some(response) => match serde_json::to_value(&response.usage) {
-            Ok(Value::Object(usage)) => usage,
-            _ => Map::new(),
+    let native_response = entries.served_response.as_ref().filter(|_| !raised);
+    let usage = match native_response
+        .and_then(|response| response.get("usage"))
+        .and_then(Value::as_object)
+    {
+        Some(usage) => {
+            let mut normalized = usage.clone();
+            normalized.insert(
+                "prompt_tokens".to_owned(),
+                usage.get("input_tokens").cloned().unwrap_or_default(),
+            );
+            normalized.insert(
+                "completion_tokens".to_owned(),
+                usage.get("output_tokens").cloned().unwrap_or_default(),
+            );
+            normalized
+        }
+        None => match &response {
+            Some(response) => match serde_json::to_value(&response.usage) {
+                Ok(Value::Object(usage)) => usage,
+                _ => Map::new(),
+            },
+            None => Map::new(),
         },
-        None => Map::new(),
     };
 
     let cache_hit = entries
@@ -340,9 +358,10 @@ pub fn standard_logging_payload(
         .as_ref()
         .and_then(AttemptRecord::cache_key)
         .is_some();
-    let provider_id = response
-        .as_ref()
-        .map(|response| response.id.as_str())
+    let provider_id = native_response
+        .and_then(|response| response.get("id"))
+        .and_then(Value::as_str)
+        .or_else(|| response.as_ref().map(|response| response.id.as_str()))
         .filter(|id| !id.is_empty());
     let id = provider_id.unwrap_or(&call_id);
     let id = match cache_hit {
@@ -398,7 +417,8 @@ pub fn standard_logging_payload(
         call_type: entries.call_type,
         cache_hit: Some(cache_hit),
         cache_key: None,
-        stream: (entries.stream() && response.is_some()).then_some(true),
+        stream: (entries.stream() && (response.is_some() || native_response.is_some()))
+            .then_some(true),
         status: match raised {
             true => Status::Failure,
             false => Status::Success,
@@ -453,8 +473,9 @@ pub fn standard_logging_payload(
         }),
         model_id: Some(deployment.map_or_else(String::new, |deployment| deployment.id.clone())),
         messages: logged.messages.clone(),
-        response: response
-            .map(|response| serde_json::to_value(response).unwrap_or_default())
+        response: native_response
+            .cloned()
+            .or_else(|| response.map(|response| serde_json::to_value(response).unwrap_or_default()))
             .unwrap_or_else(|| Value::Object(Map::new())),
         model_parameters: logged.model_parameters.clone(),
         hidden_params: HiddenParams {
@@ -759,6 +780,35 @@ mod tests {
     }
 
     type Scenario = fn(&mut CallState, &Arc<Deployment>);
+
+    #[rstest]
+    fn responses_logging_keeps_native_history_usage_and_verified_end_user() {
+        let payload = built(|entries, deployment| {
+            requested(entries, false);
+            served(entries, deployment, complete_message());
+            entries.call_type = Some(CallType::Aresponses);
+            entries.served_message = None;
+            entries.charged.end_user_id = Some("verified-user".to_owned());
+            entries.logged_request.record_responses_body(&object(json!({
+                "input":[{"role":"user","content":"hello"}], "instructions":"be brief", "store":false,
+                "metadata":{"user_id":"verified-user"}
+            })), 1000);
+            entries.served_response = Some(json!({"id":"response-test","model":"test-model","output":[],
+                "usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,
+                    "input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":2}}}));
+        }, false).unwrap();
+        assert_eq!(payload["id"], "response-test");
+        assert_eq!(payload["call_type"], "aresponses");
+        assert_eq!(payload["end_user"], "verified-user");
+        assert_eq!(payload["prompt_tokens"], 10);
+        assert_eq!(payload["completion_tokens"], 5);
+        assert_eq!(payload["total_tokens"], 15);
+        assert_eq!(payload["model_parameters"]["instructions"], "be brief");
+        assert_eq!(
+            payload["response"]["usage"]["output_tokens_details"]["reasoning_tokens"],
+            2
+        );
+    }
 
     /// The payload built for the call `scenario` records, as the JSON document it renders to.
     /// `failed_on` hands the builder the deployment the router registry names for a call that

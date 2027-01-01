@@ -193,6 +193,62 @@ fn ended(outcome: &str, prompt: u64, completion: u64, cached: u64) -> Value {
 
 #[rstest]
 #[tokio::test]
+async fn responses_tells_shared_usage_hooks_the_provider_counts(
+    #[values(false, true)] stream: bool,
+) {
+    let upstream = MockServer::start().await;
+    let answer = json!({"id":"response-test", "model":"test-model", "output":[],
+        "usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":4}}});
+    let template = if stream {
+        ResponseTemplate::new(200).set_body_raw(
+            format!(
+                "event: response.completed\ndata: {}\n\n",
+                json!({"type":"response.completed","response":answer})
+            ),
+            "text/event-stream",
+        )
+    } else {
+        ResponseTemplate::new(200).set_body_json(answer)
+    };
+    Mock::given(method("POST"))
+        .respond_with(template)
+        .mount(&upstream)
+        .await;
+    let recording = Recording::silent();
+    let callback: Arc<dyn ErasedCallback> = recording.clone();
+    let app = support::app_with_callbacks(
+        "openai/test-model",
+        &format!("{}/v1", upstream.uri()),
+        vec![callback],
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"model":"public/model", "input":"hello", "store":false,"stream":stream})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    to_bytes(response.into_body(), 8192).await.unwrap();
+    let seen = recording.seen(if stream { 3 } else { 4 }).await;
+    let ended = &seen
+        .iter()
+        .find(|(hook, _)| *hook == Hook::AttemptEnded)
+        .unwrap()
+        .1;
+    assert_eq!(ended["Usage"]["response"]["prompt_tokens"], 10);
+    assert_eq!(ended["Usage"]["response"]["completion_tokens"], 5);
+    assert_eq!(ended["Usage"]["response"]["cached_tokens"], 4);
+    assert_eq!(ended["Usage"]["response"]["total_tokens"], 15);
+}
+
+#[rstest]
+#[tokio::test]
 async fn a_complete_answer_runs_the_hooks_in_the_proxys_order_and_logs_what_it_used() {
     let upstream = upstream_returning(message()).await;
     let recording = Recording::silent();

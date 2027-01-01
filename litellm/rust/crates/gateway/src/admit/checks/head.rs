@@ -16,6 +16,7 @@ use crate::callbacks::{
 use crate::middleware::root_path;
 
 const MESSAGES: &str = "/v1/messages";
+const RESPONSES: &str = "/v1/responses";
 const CALL_ID: &str = "x-litellm-call-id";
 /// The one proxy header the auth core reads, so the caller check decides on it.
 pub(super) const TEAM_HEADER: &str = "x-litellm-team-id";
@@ -28,12 +29,16 @@ pub(crate) fn is_messages(request: &Parts) -> bool {
     request.method == Method::POST && request.uri.path() == MESSAGES
 }
 
+pub(crate) fn is_responses(request: &Parts) -> bool {
+    request.method == Method::POST && request.uri.path() == RESPONSES
+}
+
 pub(super) fn route(admit: &Admit, request: &Parts) -> Option<Reason> {
     let path = request.uri.path();
     // With `SERVER_ROOT_PATH=/v1`, both apps route `/v1/messages` as `/messages`.
     let root_path_takes_off_v1 =
         root_path::Settings::from_environment(&admit.environment).route(path) != path;
-    if !is_messages(request) || root_path_takes_off_v1 {
+    if !(is_messages(request) || is_responses(request)) || root_path_takes_off_v1 {
         return Some(Reason::new(Refused::Route, "unserved_route"));
     }
     if admit
@@ -42,24 +47,29 @@ pub(super) fn route(admit: &Admit, request: &Parts) -> Option<Reason> {
         .pass_through_endpoints
         .iter()
         .flatten()
-        .any(overlaps_messages)
+        .any(|endpoint| overlaps(endpoint, path))
     {
         return Some(Reason::new(
             Refused::Settings,
             "general_settings.pass_through_endpoints",
         ));
     }
+    if is_responses(request) {
+        return (admit.config.litellm_settings.cache == Some(true)
+            || admit.config.litellm_settings.cache_params.is_some())
+        .then(|| Reason::new(Refused::Settings, "litellm_settings.cache"));
+    }
     messages_only(&admit.config).map(|over| Reason::new(Refused::Settings, over))
 }
 
 /// Python also looks up auth by path alone, before dispatching by method or checking the target.
-fn overlaps_messages(endpoint: &PassThroughEndpoint) -> bool {
-    if endpoint.path.matches(MESSAGES) {
+fn overlaps(endpoint: &PassThroughEndpoint, path: &str) -> bool {
+    if endpoint.path.matches(path) {
         return true;
     }
     endpoint.include_subpath
-        && MESSAGES.match_indices('/').any(|(slash, _)| {
-            endpoint.path.matches(&MESSAGES[..slash]) || endpoint.path.matches(&MESSAGES[..=slash])
+        && path.match_indices('/').any(|(slash, _)| {
+            endpoint.path.matches(&path[..slash]) || endpoint.path.matches(&path[..=slash])
         })
 }
 
@@ -136,7 +146,7 @@ pub(super) fn headers(admit: &Admit, request: &Parts) -> Option<Reason> {
             query
                 .split('&')
                 .filter(|pair| !pair.is_empty())
-                .any(|pair| pair.split('=').next() != Some("beta")),
+                .any(|pair| is_responses(request) || pair.split('=').next() != Some("beta")),
         ),
         (
             "litellm_settings.drop_params unset",

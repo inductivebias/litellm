@@ -308,6 +308,12 @@ impl Error {
         format!("event: error\ndata: {}\n\n", self.body(None))
     }
 
+    pub(crate) fn responses_sse_frame(&self) -> String {
+        let mut body = self.openai_body()["error"].clone();
+        body["type"] = json!("error");
+        format!("event: error\ndata: {body}\n\n")
+    }
+
     fn message(&self) -> String {
         match self {
             Self::Refused(refusal) => refusal.message.clone(),

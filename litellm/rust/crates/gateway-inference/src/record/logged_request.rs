@@ -45,6 +45,30 @@ pub struct LoggedRequest {
 }
 
 impl LoggedRequest {
+    /// Keeps a Responses prompt and its parameters for the same callbacks as Messages.
+    pub fn record_responses_body(&mut self, body: &Map<String, Value>, max_base64_length: usize) {
+        self.messages = truncate_base64(
+            body.get("input").cloned().unwrap_or(Value::Null),
+            max_base64_length,
+        );
+        self.model_parameters = body
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.as_str(),
+                    "model" | "input" | "metadata" | "api_key" | "api_base"
+                )
+            })
+            .map(|(key, value)| {
+                (
+                    key.clone(),
+                    truncate_base64(value.clone(), max_base64_length),
+                )
+            })
+            .collect();
+        self.requester_metadata = body.get("metadata").and_then(Value::as_object).cloned();
+    }
+
     /// Reads what Python's proxy takes of the request before any hook changes it.
     /// `requester_metadata` is the snapshot `add_litellm_data_to_request` keeps of a `metadata`
     /// object.

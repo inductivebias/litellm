@@ -75,6 +75,23 @@ pub(in crate::admit) fn model(
     fields: &Map<String, Value>,
     team_id: Option<&str>,
 ) -> Option<Reason> {
+    model_for(admit, fields, team_id, false)
+}
+
+pub(in crate::admit) fn responses_model(
+    admit: &Admit,
+    fields: &Map<String, Value>,
+    team_id: Option<&str>,
+) -> Option<Reason> {
+    model_for(admit, fields, team_id, true)
+}
+
+fn model_for(
+    admit: &Admit,
+    fields: &Map<String, Value>,
+    team_id: Option<&str>,
+    responses: bool,
+) -> Option<Reason> {
     let model = fields.get("model").and_then(Value::as_str)?;
     let Some(reached) = admit.router.reach_for_team(model, team_id) else {
         return Some(Reason::new(Refused::Model, "unknown_model"));
@@ -86,8 +103,8 @@ pub(in crate::admit) fn model(
             let group = &reached.group;
             match (reached.served, hop) {
                 (false, _) => Some(format!("router_settings fallback to {group}").into()),
-                (true, 0) => unserved_in_group(admit, reached),
-                (true, _) => unserved_in_group(admit, reached)
+                (true, 0) => unserved_in_group(admit, reached, responses),
+                (true, _) => unserved_in_group(admit, reached, responses)
                     .map(|over| format!("router_settings fallback to {group}: {over}").into()),
             }
         })
@@ -96,7 +113,7 @@ pub(in crate::admit) fn model(
 
 /// What a router setting the Rust host does not serve for the group `reached`, or the first of
 /// its deployments the Rust app does not serve as Python does, is over.
-fn unserved_in_group(admit: &Admit, reached: &Reached) -> Option<Box<str>> {
+fn unserved_in_group(admit: &Admit, reached: &Reached, responses: bool) -> Option<Box<str>> {
     let group = reached.group.as_str();
     super::router::group(&admit.config.router_settings, group)
         .or_else(|| admit.host.unhandled_step(reached))
@@ -106,7 +123,7 @@ fn unserved_in_group(admit: &Admit, reached: &Reached) -> Option<Box<str>> {
                 .model_list
                 .iter()
                 .filter(|model| model.model_name == group)
-                .find_map(|model| deployment(model).into_iter().next())
+                .find_map(|model| deployment_for(model, responses).into_iter().next())
         })
         .or_else(|| {
             admit
@@ -114,12 +131,16 @@ fn unserved_in_group(admit: &Admit, reached: &Reached) -> Option<Box<str>> {
                 .iter()
                 .filter(|(deployed, _)| deployed == group)
                 .find_map(|(_, provider)| match provider {
-                    Ok(provider) if MESSAGES_PROVIDERS.contains(provider) => None,
+                    Ok(LlmProviders::Openai) if responses => None,
+                    Ok(provider) if !responses && MESSAGES_PROVIDERS.contains(provider) => None,
                     Ok(provider) => Some(of_provider(provider.into())),
                     Err(unlisted) => Some(of_provider(unlisted)),
                 })
         })
         .or_else(|| {
+            if responses {
+                return None;
+            }
             admit
                 .router
                 .registry()
@@ -317,7 +338,7 @@ fn params(params: &LitellmParams) -> Vec<Box<str>> {
     .collect()
 }
 
-fn deployment(model: &Model) -> Vec<Box<str>> {
+fn deployment_for(model: &Model, responses: bool) -> Vec<Box<str>> {
     let Model {
         model_name: _,
         written_params: _,
@@ -328,15 +349,19 @@ fn deployment(model: &Model) -> Vec<Box<str>> {
     } = model;
     params(litellm_params)
         .into_iter()
+        .chain(
+            (responses && litellm_params.extra.contains_key("additional_drop_params"))
+                .then(|| "model_list.litellm_params.additional_drop_params".into()),
+        )
         .chain(other(
             "model_list.model_info.",
             model_info.iter().filter_map(|(key, value)| {
                 let off = *value == litellm_config::Value::Bool(false)
                     && OFF_BY_DEFAULT_MODEL_INFO.contains(&key.as_str());
                 let served_mode = key == MODE
-                    && value
-                        .as_str()
-                        .is_some_and(|mode| SERVED_MODES.contains(&mode));
+                    && value.as_str().is_some_and(|mode| {
+                        SERVED_MODES.contains(&mode) || (responses && mode == "responses")
+                    });
                 (!off && !served_mode).then_some(key)
             }),
             &HONORED_MODEL_INFO,
