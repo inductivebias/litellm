@@ -658,6 +658,47 @@ async fn every_route_asks_the_pre_call_hook_before_it_reaches_a_provider(#[case]
     );
 }
 
+#[rstest]
+#[tokio::test]
+async fn responses_without_final_usage_does_not_report_measured_zero_tokens() {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(
+            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n", "text/event-stream"))
+        .mount(&upstream).await;
+    let recording = Recording::silent();
+    let callback: Arc<dyn ErasedCallback> = recording.clone();
+    let app = support::app_with_callbacks(
+        "openai/test-model",
+        &format!("{}/v1", upstream.uri()),
+        vec![callback],
+    );
+    let response = app
+        .oneshot(
+            Request::post("/v1/responses")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    json!({"model":"public/model", "input":"hello", "store":false,"stream":true})
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    to_bytes(response.into_body(), 8192).await.unwrap();
+    let seen = recording.seen(3).await;
+    let ended = &seen
+        .iter()
+        .find(|(hook, _)| *hook == Hook::AttemptEnded)
+        .unwrap()
+        .1;
+    assert!(
+        ended.get("Usage").is_none(),
+        "missing provider usage must remain unknown"
+    );
+}
+
 const FACTS: [Field; 6] = [
     Field::KeyIdentity,
     Field::LoggedKeyIdentity,

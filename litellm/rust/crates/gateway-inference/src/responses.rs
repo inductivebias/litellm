@@ -78,7 +78,10 @@ impl<H: Host> Endpoint for ResponsesAttempt<'_, H> {
     const ERRORS: ErrorFormat = ErrorFormat::OpenAi;
 
     fn usage(counts: Counts) -> Option<ChatCompletionsUsage> {
-        Some(counts.messages_usage())
+        // Responses reports counts only at the end. A disconnected stream without that
+        // event has unknown usage, not a measured zero-token answer.
+        (counts.input_tokens.is_some() && counts.output_tokens.is_some())
+            .then(|| counts.messages_usage())
     }
 
     fn response_id(output: &Self::Output) -> Option<String> {
