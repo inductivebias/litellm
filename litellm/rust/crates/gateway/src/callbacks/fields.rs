@@ -137,6 +137,7 @@ pub(super) fn route(call_type: CallType) -> &'static str {
     match call_type {
         CallType::AnthropicMessages => "/v1/messages",
         CallType::Aocr => "/v1/ocr",
+        CallType::Aresponses => "/v1/responses",
     }
 }
 

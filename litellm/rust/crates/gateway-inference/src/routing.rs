@@ -134,6 +134,8 @@ pub trait RouteAttempt: Send + Sync {
 pub enum Prompt<'a> {
     /// A Messages body: its `system`, its `messages` and its `tools`.
     Messages(&'a Map<String, Value>),
+    /// A Responses body: its input items, instructions and tools.
+    Responses(&'a Map<String, Value>),
 }
 
 impl Prompt<'_> {

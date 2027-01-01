@@ -10,6 +10,64 @@ use super::{Admit, Reason, Refused};
 const REQUIRED: [&str; 2] = ["model", "messages"];
 const HOSTED_TOOLS: [&str; 2] = ["mcp", "advisor_20260301"];
 
+pub(in crate::admit) fn responses_fields(_: &Admit, fields: &Map<String, Value>) -> Option<Reason> {
+    let supported = [
+        "model",
+        "input",
+        "instructions",
+        "max_output_tokens",
+        "stream",
+        "stream_options",
+        "temperature",
+        "top_p",
+        "top_logprobs",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "max_tool_calls",
+        "reasoning",
+        "text",
+        "include",
+        "store",
+        "metadata",
+        "service_tier",
+        "truncation",
+        "prompt_cache_key",
+        "prompt_cache_retention",
+    ];
+    let forbidden_tool = fields.get("tools").is_some_and(|tools| {
+        !tools.as_array().is_some_and(|tools| {
+            tools
+                .iter()
+                .all(|tool| tool.get("type").and_then(Value::as_str) == Some("function"))
+        })
+    });
+    [
+        (
+            "unreadable",
+            !fields.get("model").is_some_and(Value::is_string),
+        ),
+        (
+            "unread_key",
+            fields.keys().any(|key| !supported.contains(&key.as_str())),
+        ),
+        (
+            "stored_response",
+            fields.get("store") != Some(&Value::Bool(false)),
+        ),
+        ("hosted_tool", forbidden_tool),
+        (
+            "metadata",
+            fields
+                .get("metadata")
+                .is_some_and(|value| !value.is_null() && !is_a_user_id(value)),
+        ),
+    ]
+    .into_iter()
+    .find(|(_, refused)| *refused)
+    .map(|(over, _)| Reason::new(Refused::Body, over))
+}
+
 /// A key the Messages request type does not name is sent on to the provider by the Rust route,
 /// and the proxy reads its own (`user`, `tags`, `timeout`, `fallbacks`). The Rust route reads
 /// the request's messages settings (`drop_params`, `additional_drop_params`) as the proxy does.

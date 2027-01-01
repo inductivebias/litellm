@@ -7,5 +7,6 @@ pub mod chat;
 pub mod count_tokens;
 pub mod messages;
 pub mod model_capabilities;
+pub mod workload_identity;
 
 pub const ANTHROPIC_OAUTH_TOKEN_PREFIX: &str = "sk-ant-oat";

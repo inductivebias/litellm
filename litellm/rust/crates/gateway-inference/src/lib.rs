@@ -20,6 +20,7 @@ mod pricing;
 mod rate_limited;
 pub mod record;
 mod request;
+pub mod responses;
 mod route_call_type;
 pub mod routing;
 mod routing_cache;
@@ -40,6 +41,7 @@ use litellm_http::{ClientVariant, HttpClientConfig, media::UrlPolicy};
 use litellm_inference::resources::CoreResources;
 use litellm_inference_messages::{MessagesRoute, MessagesSettings};
 use litellm_inference_ocr::OcrRoute;
+use litellm_inference_responses::ResponsesRoute;
 use litellm_llms::base_llm::ocr::{handler::OcrClient, settings::OcrSettings};
 use litellm_model_catalog::CostMap;
 use litellm_secrets::source::SecretSource;
@@ -70,6 +72,7 @@ pub struct Gateway<H> {
     /// What `litellm_settings` sets for a messages call to any deployment.
     messages_settings: MessagesSettings,
     pub messages: MessagesRoute,
+    pub responses: ResponsesRoute,
     pub ocr: OcrRoute,
     pub router: litellm_router_core::Router,
     pub secrets: Arc<dyn SecretSource>,
@@ -88,6 +91,16 @@ pub struct Gateway<H> {
 }
 
 impl<H: Host> Gateway<H> {
+    pub fn with_workload_identity(
+        self,
+        identity: Arc<dyn litellm_inference_messages::WorkloadIdentity>,
+    ) -> Self {
+        Self {
+            messages: self.messages.with_workload_identity(identity),
+            ..self
+        }
+    }
+
     pub fn with_body_check(self, body_check: BodyCheck) -> Self {
         Self { body_check, ..self }
     }
@@ -225,6 +238,7 @@ impl<H: Host> Gateway<H> {
             cache: None,
             routing: routing.into(),
             messages_settings,
+            responses: ResponsesRoute::new(provider.clone(), auth.clone(), secrets.clone()),
             messages: MessagesRoute::new(provider, auth.clone(), secrets.clone())
                 .with_pricing(pricing.clone()),
             cost_map,
@@ -252,6 +266,7 @@ impl<H: Host> Gateway<H> {
 pub fn router<H: Host>(gateway: Arc<Gateway<H>>) -> Router {
     Router::new()
         .route("/v1/messages", post(messages::create::<H>))
+        .route("/v1/responses", post(responses::create::<H>))
         .route("/ocr", post(ocr::create::<H>))
         .route("/v1/ocr", post(ocr::create::<H>))
         .layer(axum::extract::DefaultBodyLimit::max(

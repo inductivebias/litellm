@@ -175,6 +175,8 @@ pub struct CallState {
     pub logged_request: super::LoggedRequest,
     /// The answer that served a `/v1/messages` call, for its logging payload's `response`.
     pub served_message: Option<ServedMessage>,
+    /// The native Responses answer, including its provider usage, for the shared logging payload.
+    pub served_response: Option<Value>,
 }
 
 /// `at` in seconds since the Unix epoch.
@@ -219,6 +221,7 @@ impl CallState {
             request_facts: RequestFacts::default(),
             logged_request: super::LoggedRequest::default(),
             served_message: None,
+            served_response: None,
         }
     }
 

@@ -48,10 +48,11 @@ url.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+axum = { workspace = true, features = ["json", "query"] }
 litellm-auth-gcp = { workspace = true, features = ["test-support"] }
 litellm-http = { workspace = true, features = ["test-support"] }
 aws-smithy-eventstream = "=0.61.6"
 aws-smithy-types = "1.6.1"
 proptest.workspace = true
 rstest.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

@@ -151,7 +151,10 @@ impl LoggingPayloads {
     /// ended, for a call of a route other than `/v1/messages`, which the builder does not shape
     /// yet, and for one whose answer is not logged the way Python logs it, which is logged here.
     pub fn build(&self, entries: &CallState) -> Option<StandardLoggingPayload> {
-        if entries.call_type != Some(CallType::AnthropicMessages) {
+        if !matches!(
+            entries.call_type,
+            Some(CallType::AnthropicMessages | CallType::Aresponses)
+        ) {
             return None;
         }
         let deployment = failed_on(entries)

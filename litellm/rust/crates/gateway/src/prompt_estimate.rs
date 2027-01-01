@@ -193,7 +193,10 @@ pub(crate) struct Countable {
 impl Countable {
     /// `None` for a body with no list of messages.
     pub(crate) fn of(prompt: &Prompt<'_>) -> Option<Self> {
-        let Prompt::Messages(body) = prompt;
+        let body = match prompt {
+            Prompt::Messages(body) => body,
+            Prompt::Responses(body) => return Self::responses(body),
+        };
         let fields = body.iter().map(|(name, value)| (name.as_str(), value));
         let Sent {
             messages,
@@ -230,6 +233,28 @@ impl Countable {
                 .or_else(|| Some(read(None)? + counter.count_text(&tools.to_string()).ok()?))?,
         };
         i64::try_from(text + self.media * MEDIA_TOKENS).ok()
+    }
+
+    /// Responses uses the same approximate window check. Text is counted directly; structured
+    /// items (including tool history and encrypted reasoning) are conservatively counted as JSON.
+    /// This is not provider billing usage, which comes only from the response.
+    fn responses(body: &Map<String, Value>) -> Option<Self> {
+        let input = body.get("input")?;
+        let text = input
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| input.to_string());
+        let instructions = body.get("instructions").and_then(Value::as_str);
+        let messages = instructions
+            .into_iter()
+            .map(|text| json!({"role":"system", "content":text}))
+            .chain(std::iter::once(json!({"role":"user", "content":text})))
+            .collect();
+        Some(Self {
+            messages,
+            tools: body.get("tools").cloned(),
+            media: 0,
+        })
     }
 }
 
