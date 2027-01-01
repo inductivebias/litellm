@@ -24,6 +24,23 @@ pub(crate) fn validate(
         )
         .map_err(|_| Error::ProviderNotAllowed)?;
         let provider: &str = resolved.provider.into();
+        if resolved.provider == LlmProviders::Anthropic
+            && environment
+                .get(crate::workload_identity::FEDERATION_RULE)
+                .is_some()
+            && (params.api_key.is_some()
+                || params
+                    .api_base
+                    .as_deref()
+                    .is_some_and(|base| !crate::workload_identity::allowed_base(base)))
+        {
+            return Err(litellm_auth::Error::InvalidConfiguration(
+                litellm_auth::ErrorDetail::MixedInputSources {
+                    provider: "Anthropic WIF",
+                },
+            )
+            .into());
+        }
         if providers.get(provider) != Some(&true)
             || resolved.model.is_empty()
             || resolved.model.contains('*')

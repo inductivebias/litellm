@@ -228,29 +228,28 @@ fn is_no_seconds(request_timeout: Option<&Value>) -> bool {
     })
 }
 
-/// The providers whose Rust route signs or logs in from the deployment's own `aws_*` or
-/// `vertex_*` params and the environment, with no host, so they need no `api_key`.
-const CLOUD_CREDENTIAL_PROVIDERS: [LlmProviders; 3] = [
+/// Providers whose Rust route can acquire credentials without a deployment `api_key`.
+const HOST_CREDENTIAL_PROVIDERS: [LlmProviders; 4] = [
+    LlmProviders::Anthropic,
     LlmProviders::Bedrock,
     LlmProviders::BedrockMantle,
     LlmProviders::VertexAi,
 ];
 
-fn signs_itself(params: &LitellmParams) -> bool {
+fn has_host_credentials(params: &LitellmParams) -> bool {
     resolve_llm_provider(
         &params.model,
         params.custom_llm_provider.as_deref(),
         "messages",
     )
-    .is_ok_and(|resolved| CLOUD_CREDENTIAL_PROVIDERS.contains(&resolved.provider))
+    .is_ok_and(|resolved| HOST_CREDENTIAL_PROVIDERS.contains(&resolved.provider))
 }
 
 /// `rpm` and `tpm` are honored as the shuffle's weights, and `tags` as the tags a served call is
 /// logged and charged under. A deployment with no `api_key` outside
-/// the cloud credential providers gets its credential from a flow the proxy can host and the
-/// gateway may not, as Entra and workload identity are.
+/// the host credential providers gets its credential from a flow the gateway cannot host.
 fn params(params: &LitellmParams) -> Vec<Box<str>> {
-    let needs_api_key = !signs_itself(params);
+    let needs_api_key = !has_host_credentials(params);
     let LitellmParams {
         model: _,
         api_version: _,
@@ -625,6 +624,9 @@ mod tests {
     }
 
     #[rstest]
+    #[case::anthropic_workload_identity(
+        "    litellm_params:\n      model: anthropic/claude-sonnet-5-6\n"
+    )]
     #[case::vertex_ai(
         "    litellm_params:\n      model: vertex_ai/claude-opus-5-5\n      vertex_project: project\n      vertex_location: us-east5\n"
     )]
@@ -637,7 +639,7 @@ mod tests {
     #[case::provider_named_apart(
         "    litellm_params:\n      model: claude-opus-5-5\n      custom_llm_provider: vertex_ai\n"
     )]
-    fn a_cloud_deployment_signs_without_a_key(#[case] written: &str) {
+    fn a_deployment_can_use_host_credentials_without_a_key(#[case] written: &str) {
         assert_eq!(one_deployment(written, anthropic(&["claude"])), None);
     }
 

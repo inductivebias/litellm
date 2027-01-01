@@ -23,6 +23,7 @@ mod state;
 mod stored;
 #[cfg(test)]
 mod test_support;
+mod workload_identity;
 pub use admit::{
     Admit, Companion, Enforcement, PythonEnforced, PythonEnforcedSettings, Reason, Refused,
 };
@@ -237,6 +238,10 @@ pub(crate) async fn inference_over(
     });
     let gateway = match redis::response_caching(config, redis) {
         Some(caching) => gateway.with_cache(caching),
+        None => gateway,
+    };
+    let gateway = match resources.anthropic_identity.clone() {
+        Some(identity) => gateway.with_workload_identity(identity),
         None => gateway,
     };
     let gateway = match services {

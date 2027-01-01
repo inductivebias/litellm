@@ -29,6 +29,7 @@ pub struct Resources {
     pub secrets: Arc<SecretResolver>,
     pub http: HttpClientConfig,
     pub core: CoreResources,
+    pub(crate) anthropic_identity: Option<Arc<crate::workload_identity::AnthropicIdentity>>,
 }
 
 impl Resources {
@@ -92,11 +93,13 @@ impl Resources {
         let http = Resolution::from(&http_settings).config;
         let client = core.pool.client(&http, ClientVariant::Provider)?;
         let secrets = Arc::new(crate::environment_secrets(environment.clone(), client));
+        let anthropic_identity = crate::workload_identity::configured(&*environment, &core.pool)?;
         Ok(Self {
             environment,
             secrets,
             http,
             core,
+            anthropic_identity,
         })
     }
 }

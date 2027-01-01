@@ -6,11 +6,21 @@ Gateway configurations may select OpenAI, Anthropic, or Bedrock. The provider mu
 
 The `PROVIDERS` map in `src/resources.rs` is built once and passed into validation. Set a provider's entry to `true` to allow it. Missing or `false` entries are rejected. Changing this map does not add an inference adapter or route.
 
-Supply provider keys directly, including through `os.environ/NAME` references. Named credential indirection and provider `oidc/` keys are rejected. Existing request admission still requires an API key for OpenAI and Anthropic. Bedrock requires a bearer token (`api_key` or `AWS_BEARER_TOKEN_BEDROCK`) or explicit `aws_access_key_id` and `aws_secret_access_key`, optionally with `aws_session_token`. Profiles, role assumption, and automatic credential discovery cannot substitute for those Bedrock credentials. Set AWS keys through model parameters or their environment references, rather than relying on ambient AWS discovery.
+Supply provider keys directly, including through `os.environ/NAME` references. Named credential indirection and provider `oidc/` keys are rejected. OpenAI requires an API key. Anthropic accepts a direct key or the explicitly configured Google workload identity below. Bedrock requires a bearer token (`api_key` or `AWS_BEARER_TOKEN_BEDROCK`) or explicit `aws_access_key_id` and `aws_secret_access_key`, optionally with `aws_session_token`. Profiles, role assumption, and automatic credential discovery cannot substitute for those Bedrock credentials. Set AWS keys through model parameters or their environment references, rather than relying on ambient AWS discovery.
 
 This is a configuration check, not an outbound firewall. HTTP clients, redirects, custom endpoints, fallback routing, and integrations retain upstream behavior. Restrict destinations at the container/network boundary and configure only the integrations you intend to use. `LITELLM_LOCAL_MODEL_COST_MAP=true` uses bundled pricing without a remote refresh.
 
-Run the Rust binary directly with `LITELLM_CONFIG`, `HOST`, and `PORT` set. Leave `LITELLM_FORWARD_*` unset to use standalone mode. This PR adds no inference routes. The existing standalone gateway serves Messages, while OpenAI Chat Completions and Gemini still need separate implementation.
+Run the Rust binary directly with `LITELLM_CONFIG`, `HOST`, and `PORT` set. Leave `LITELLM_FORWARD_*` unset to use standalone mode. This branch serves Messages and OpenAI Responses. OpenAI Chat Completions and Gemini still need separate implementation.
+
+## Anthropic Google workload identity
+
+Set all four operator-owned environment values, `ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`, `ANTHROPIC_SERVICE_ACCOUNT_ID`, and `ANTHROPIC_WORKSPACE_ID`. Omit `api_key` from Anthropic model deployments and remove `ANTHROPIC_API_KEY` and `ANTHROPIC_AUTH_TOKEN`. Partial WIF configuration, mixed WIF/static credentials, and custom Anthropic destinations fail startup. With all four variables absent, static-key behavior is unchanged.
+
+Bind the GKE Kubernetes service account to the Google service account admitted by the Anthropic federation rule. Permit the pod to access the GKE metadata server at `169.254.169.254:80` and Anthropic at `api.anthropic.com:443`. The credential source requests a Google identity for audience `https://api.anthropic.com`, then exchanges it at `/v1/oauth/token`. Credential requests have fixed destinations, no redirects or proxies, 15-second timeouts, and bounded response bodies.
+
+The existing Messages `WorkloadIdentity` hook and bearer-header handling receive the resulting credential. Each configured source shares one in-memory cache and one exchange among concurrent requests. The next request renews after 90% of the advertised lifetime or five minutes, whichever is earlier. Failed exchanges are coalesced for one second and fail the request without using an old credential or an API key. An in-flight stream keeps its established connection. Logs record successful renewal and lifetime values, never tokens.
+
+See the [Google WIF setup](https://platform.claude.com/docs/en/manage-claude/wif-providers/gcp) and [exchange contract](https://platform.claude.com/docs/en/manage-claude/wif-reference). Application admission, provider credential acquisition, usage attribution, and billing remain separate concerns.
 
 ## Upstream usage
 

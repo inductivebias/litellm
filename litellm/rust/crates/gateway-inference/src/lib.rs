@@ -91,6 +91,16 @@ pub struct Gateway<H> {
 }
 
 impl<H: Host> Gateway<H> {
+    pub fn with_workload_identity(
+        self,
+        identity: Arc<dyn litellm_inference_messages::WorkloadIdentity>,
+    ) -> Self {
+        Self {
+            messages: self.messages.with_workload_identity(identity),
+            ..self
+        }
+    }
+
     pub fn with_body_check(self, body_check: BodyCheck) -> Self {
         Self { body_check, ..self }
     }
