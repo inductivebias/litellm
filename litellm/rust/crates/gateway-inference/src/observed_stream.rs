@@ -21,7 +21,7 @@ use futures_util::{
 };
 use litellm_framer::sse::SseBlock;
 
-use crate::stream_event::{Read, Reading};
+use crate::stream_event::{Kind, Read, Reading};
 
 /// What a stage tells once it knows how the stream went, awaited before the stream goes on.
 pub(crate) type Report = BoxFuture<'static, ()>;
@@ -84,6 +84,7 @@ pub struct ObservedStream<E: Send + 'static> {
     reporting: VecDeque<Report>,
     held: Option<Option<Result<SseBlock, E>>>,
     ended: bool,
+    missing_end: Option<E>,
 }
 
 impl<E: Send + 'static> ObservedStream<E> {
@@ -96,7 +97,13 @@ impl<E: Send + 'static> ObservedStream<E> {
             reporting: VecDeque::new(),
             held: None,
             ended: false,
+            missing_end: None,
         }
+    }
+
+    /// Fail at EOF unless the provider sent a final response or an error.
+    pub(crate) fn require_end(&mut self, error: E) {
+        self.missing_end = Some(error);
     }
 
     #[cfg(test)]
@@ -124,13 +131,22 @@ impl<E: Send + 'static> ObservedStream<E> {
     }
 
     fn process_block(&mut self, item: &mut Option<Result<SseBlock, E>>) {
+        if item.is_none() {
+            *item = self.missing_end.take().map(Err);
+            self.blocks = stream::empty().boxed();
+        }
         let reporting = &mut self.reporting;
         match item {
             Some(Ok(block)) => {
-                let reading = self
-                    .reads
+                let reading = (self.reads || self.missing_end.is_some())
                     .then(|| block.event.as_ref().map(|event| (self.read)(&event.data)))
                     .flatten();
+                if matches!(
+                    reading.as_ref().map(|r| &r.kind),
+                    Some(Kind::Finished | Kind::Failed { .. })
+                ) {
+                    self.missing_end = None;
+                }
                 reporting.extend(
                     self.stages
                         .iter_mut()
@@ -138,6 +154,7 @@ impl<E: Send + 'static> ObservedStream<E> {
                 );
             }
             Some(Err(error)) => {
+                self.missing_end = None;
                 reporting.extend(
                     self.stages
                         .iter_mut()
@@ -250,6 +267,41 @@ mod tests {
             .map(|data| Ok(bytes::Bytes::from(format!("data: {data}\n\n"))))
             .collect::<Vec<_>>();
         sse::blocks(stream::iter(chunks)).boxed()
+    }
+
+    #[rstest::rstest]
+    #[case::empty(&[], true, 1)]
+    #[case::partial(&["content"], true, 1)]
+    #[case::finished(&["content", "finished"], true, 0)]
+    #[case::failed(&["content", "failed"], true, 0)]
+    #[case::no_terminal_required(&["content"], false, 0)]
+    #[tokio::test]
+    async fn a_required_terminal_event_distinguishes_eof_from_completion(
+        #[case] events: &[&'static str],
+        #[case] require_end: bool,
+        #[case] errors: usize,
+    ) {
+        let read = |data: &str| {
+            Reading::of(match data {
+                "finished" => Kind::Finished,
+                "failed" => Kind::Failed {
+                    status: 500,
+                    data: data.to_owned(),
+                },
+                _ => Kind::Content,
+            })
+        };
+        let mut observed = ObservedStream::new(blocks(events), read);
+        if require_end {
+            observed.require_end(());
+        }
+        let delivered = observed.by_ref().collect::<Vec<_>>().await;
+        assert_eq!(
+            delivered.iter().filter(|item| item.is_err()).count(),
+            errors
+        );
+        assert_eq!(delivered.len(), events.len() + errors);
+        assert!(observed.next().await.is_none());
     }
 
     /// Each stage hears each block in the order the stages were added, and its report is awaited

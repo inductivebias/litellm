@@ -1,9 +1,6 @@
 //! OpenAI Responses through the gateway's shared router and call lifecycle.
 
 use axum::{Json, body::Bytes, response::Response};
-use futures_util::StreamExt;
-use litellm_framer::sse;
-use litellm_host::call::CallOutput;
 use litellm_host_http::Sse;
 use litellm_inference_responses::{route::Responses, types::ResponsesCall};
 use litellm_llms_types::formats::{
@@ -22,10 +19,9 @@ use crate::{
     CallType, Checked, Error, Gateway, JsonObject,
     error::ErrorFormat,
     model_restamp::{NamesModel, ReportedModel, Stamp},
-    observed_stream::ObservedStream,
     record::{self, Recorder},
     routing::{self, Host, Prompt, RouteAttempt, RouteChunks},
-    serve::{self, Call, Endpoint},
+    serve::{self, Endpoint},
     stream_event::{Counts, Kind, Reading},
     stream_outcome::{self, RouteOutput, Streamed},
 };
@@ -39,7 +35,11 @@ pub async fn create<H: Host>(Checked { call, body }: Checked<H, JsonObject>) -> 
         });
     }
     serve::run(&call, body.map(|JsonObject(body)| body), |body| {
-        ResponsesAttempt::new(&call, body)
+        Ok(ResponsesAttempt {
+            gateway: &call.gateway,
+            body,
+            forwarded_headers: call.forwarded_headers.as_ref(),
+        })
     })
     .await
 }
@@ -48,27 +48,7 @@ pub async fn create<H: Host>(Checked { call, body }: Checked<H, JsonObject>) -> 
 struct ResponsesAttempt<'a, H> {
     gateway: &'a Gateway<H>,
     body: Map<String, Value>,
-}
-
-impl<'a, H: Host> ResponsesAttempt<'a, H> {
-    fn new(call: &'a Call<H>, body: Map<String, Value>) -> Result<Self, Error> {
-        if !body
-            .get("input")
-            .is_some_and(|input| input.is_string() || input.is_array())
-        {
-            return Err(litellm_inference::Error::invalid_request(
-                litellm_llms::ErrorDetail::Expected {
-                    subject: "input",
-                    expected: "a string or array",
-                },
-            )
-            .into());
-        }
-        Ok(Self {
-            gateway: &call.gateway,
-            body,
-        })
-    }
+    forwarded_headers: Option<&'a Map<String, Value>>,
 }
 
 impl<H: Host> Endpoint for ResponsesAttempt<'_, H> {
@@ -131,7 +111,7 @@ impl<H: Host> RouteAttempt for ResponsesAttempt<'_, H> {
             api_key: routing::api_key(deployment),
             api_base: deployment.params.api_base.clone(),
             custom_llm_provider: deployment.params.custom_llm_provider.clone(),
-            extra_headers: None,
+            extra_headers: self.forwarded_headers.cloned(),
             timeout: routing::timeout(
                 deployment,
                 attempt.timeout,
@@ -141,16 +121,11 @@ impl<H: Host> RouteAttempt for ResponsesAttempt<'_, H> {
         };
         let machine = self.gateway.responses.clone().machine(call, None);
         let output = litellm_host_http::run(machine, (), Recorder, None).await?;
-        Ok(match output {
-            CallOutput::Complete(response) => RouteOutput::Complete(response),
-            CallOutput::Stream { head, chunks } => {
-                record::stream_head(head.headers.clone());
-                RouteOutput::Stream {
-                    head,
-                    chunks: Box::new(ObservedStream::new(sse::blocks(chunks).boxed(), read_event)),
-                }
-            }
-        })
+        let mut output = stream_outcome::observed(output, read_event, |head| head.headers.clone());
+        if let Some(chunks) = output.stream_chunks() {
+            chunks.require_end(litellm_host_http::Error::Protocol);
+        }
+        Ok(output)
     }
 
     fn counts(output: &Self::Output) -> Option<Counts> {
@@ -161,10 +136,7 @@ impl<H: Host> RouteAttempt for ResponsesAttempt<'_, H> {
     }
 
     fn stream_chunks(output: &mut Self::Output) -> Option<&mut RouteChunks> {
-        match output {
-            RouteOutput::Stream { chunks, .. } => Some(chunks.as_mut()),
-            RouteOutput::Complete(_) => None,
-        }
+        output.stream_chunks()
     }
 
     fn stream_response_id(data: &str) -> Option<String> {
@@ -259,12 +231,13 @@ fn read_event(data: &str) -> Reading {
         Event::ResponseCreated | Event::ResponseQueued | Event::ResponseInProgress => {
             Reading::lifecycle(None::<Counts>)
         }
-        Event::ResponseCompleted | Event::ResponseIncomplete => Reading::lifecycle(
-            event
+        Event::ResponseCompleted | Event::ResponseIncomplete => Reading {
+            kind: Kind::Finished,
+            usage: event
                 .data
                 .get("response")
                 .and_then(|response| usage(response.get("usage")?)),
-        ),
+        },
         Event::ResponseFailed | Event::Error => {
             let error = event
                 .data

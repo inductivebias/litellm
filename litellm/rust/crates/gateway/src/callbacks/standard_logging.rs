@@ -328,6 +328,7 @@ pub fn standard_logging_payload(
         })
         .transpose()?;
     let native_response = entries.served_response.as_ref().filter(|_| !raised);
+    let responses = entries.call_type == Some(litellm_gateway_inference::CallType::Aresponses);
     let usage = match native_response
         .and_then(|response| response.get("usage"))
         .and_then(Value::as_object)
@@ -417,8 +418,7 @@ pub fn standard_logging_payload(
         call_type: entries.call_type,
         cache_hit: Some(cache_hit),
         cache_key: None,
-        stream: (entries.stream() && (response.is_some() || native_response.is_some()))
-            .then_some(true),
+        stream: (entries.stream() && (response.is_some() || responses)).then_some(true),
         status: match raised {
             true => Status::Failure,
             false => Status::Success,
@@ -437,7 +437,7 @@ pub fn standard_logging_payload(
         metadata: Metadata {
             requester_metadata: logged.requester_metadata.clone(),
             requester_custom_headers: facts.requester_custom_headers.clone(),
-            usage_object: Some(usage.clone()),
+            usage_object: (!responses || !usage.is_empty()).then(|| usage.clone()),
             used_client_oauth_token: used_client_oauth_token(
                 client_sent_oauth_token,
                 provider.as_deref(),

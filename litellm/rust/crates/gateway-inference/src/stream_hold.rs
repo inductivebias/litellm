@@ -128,7 +128,7 @@ pub(crate) async fn hold<E: Send + 'static>(
                     rest,
                 });
             }
-            Some(Kind::Content) => {
+            Some(Kind::Content | Kind::Finished) => {
                 before.push(block);
                 break;
             }

@@ -87,6 +87,20 @@ impl Recording {
         Self::with_behavior(|_| Ok(None))
     }
 
+    fn with_logging() -> Arc<Self> {
+        let mut recording = Self::silent();
+        let subscription = Arc::get_mut(&mut recording)
+            .unwrap()
+            .manifest
+            .subscriptions
+            .iter_mut()
+            .find(|s| s.hook == Hook::AttemptEnded)
+            .unwrap();
+        subscription.reads =
+            FieldSet::of(&[ENDED.as_slice(), &[Field::StandardLoggingPayload]].concat());
+        recording
+    }
+
     /// The hooks seen once `count` of them were, since the success log runs after the answer.
     async fn seen(&self, count: usize) -> Vec<(Hook, Value)> {
         for _ in 0..200 {
@@ -113,6 +127,7 @@ impl Callback for Recording {
     ) -> BoxFuture<'a, HookOutput> {
         let read: Map<String, Value> = ENDED
             .into_iter()
+            .chain([Field::StandardLoggingPayload])
             .filter_map(|field| {
                 let value = input.fields.raw(field).ok()??.clone();
                 Some((format!("{field:?}"), value))
@@ -195,10 +210,11 @@ fn ended(outcome: &str, prompt: u64, completion: u64, cached: u64) -> Value {
 #[tokio::test]
 async fn responses_tells_shared_usage_hooks_the_provider_counts(
     #[values(false, true)] stream: bool,
+    #[values(0, 4, 10)] cached: u64,
 ) {
     let upstream = MockServer::start().await;
     let answer = json!({"id":"response-test", "model":"test-model", "output":[],
-        "usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":4}}});
+        "usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":cached}}});
     let template = if stream {
         ResponseTemplate::new(200).set_body_raw(
             format!(
@@ -214,7 +230,7 @@ async fn responses_tells_shared_usage_hooks_the_provider_counts(
         .respond_with(template)
         .mount(&upstream)
         .await;
-    let recording = Recording::silent();
+    let recording = Recording::with_logging();
     let callback: Arc<dyn ErasedCallback> = recording.clone();
     let app = support::app_with_callbacks(
         "openai/test-model",
@@ -243,8 +259,17 @@ async fn responses_tells_shared_usage_hooks_the_provider_counts(
         .1;
     assert_eq!(ended["Usage"]["response"]["prompt_tokens"], 10);
     assert_eq!(ended["Usage"]["response"]["completion_tokens"], 5);
-    assert_eq!(ended["Usage"]["response"]["cached_tokens"], 4);
+    assert_eq!(ended["Usage"]["response"]["cached_tokens"], cached);
     assert_eq!(ended["Usage"]["response"]["total_tokens"], 15);
+    let logged = &ended["StandardLoggingPayload"];
+    assert_eq!(logged["status"], "success");
+    assert_eq!(logged["prompt_tokens"], 10);
+    assert_eq!(logged["completion_tokens"], 5);
+    assert_eq!(logged["total_tokens"], 15);
+    assert_eq!(
+        logged["metadata"]["usage_object"]["input_tokens_details"]["cached_tokens"],
+        cached
+    );
 }
 
 #[rstest]
@@ -659,14 +684,26 @@ async fn every_route_asks_the_pre_call_hook_before_it_reaches_a_provider(#[case]
 }
 
 #[rstest]
+#[case::premature_eof("", true)]
+#[case::provider_failure(
+    "event: error\ndata: {\"type\":\"error\",\"code\":\"server_error\",\"message\":\"failed\"}\n\n",
+    true
+)]
+#[case::terminal_without_usage(
+    "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"response-test\",\"model\":\"test-model\",\"output\":[]}}\n\n",
+    false
+)]
 #[tokio::test]
-async fn responses_without_final_usage_does_not_report_measured_zero_tokens() {
+async fn responses_without_final_usage_does_not_report_measured_zero_tokens(
+    #[case] terminal: &str,
+    #[case] failed: bool,
+) {
     let upstream = MockServer::start().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(200).set_body_raw(
-            "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n", "text/event-stream"))
+            format!("event: response.output_text.delta\ndata: {{\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}}\n\n{terminal}"), "text/event-stream"))
         .mount(&upstream).await;
-    let recording = Recording::silent();
+    let recording = Recording::with_logging();
     let callback: Arc<dyn ErasedCallback> = recording.clone();
     let app = support::app_with_callbacks(
         "openai/test-model",
@@ -686,8 +723,11 @@ async fn responses_without_final_usage_does_not_report_measured_zero_tokens() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
-    to_bytes(response.into_body(), 8192).await.unwrap();
-    let seen = recording.seen(3).await;
+    let body = to_bytes(response.into_body(), 8192).await.unwrap();
+    let text = std::str::from_utf8(&body).unwrap();
+    assert!(text.contains("partial"));
+    assert_eq!(text.contains("event: error"), failed);
+    let seen = recording.seen(if failed { 4 } else { 3 }).await;
     let ended = &seen
         .iter()
         .find(|(hook, _)| *hook == Hook::AttemptEnded)
@@ -697,6 +737,13 @@ async fn responses_without_final_usage_does_not_report_measured_zero_tokens() {
         ended.get("Usage").is_none(),
         "missing provider usage must remain unknown"
     );
+    let status = if failed { "failure" } else { "success" };
+    assert_eq!(ended["Outcome"], status);
+    let logged = &ended["StandardLoggingPayload"];
+    assert_eq!(logged["status"], status);
+    assert_eq!(logged["stream"], true);
+    assert!(logged["metadata"]["usage_object"].is_null());
+    assert_eq!(logged["error_str"].is_string(), failed);
 }
 
 const FACTS: [Field; 6] = [

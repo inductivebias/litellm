@@ -13,7 +13,7 @@ use std::{future::Future, sync::Arc};
 
 use bytes::Bytes;
 use futures_util::{StreamExt, TryStreamExt};
-use litellm_framer::sse::SseBlock;
+use litellm_framer::sse::{self, SseBlock};
 use litellm_host::{call::CallOutput, interceptors::Cost, protocol::Protocol};
 use litellm_inference::Error as InferenceError;
 use litellm_router_core::{
@@ -23,8 +23,8 @@ use litellm_router_core::{
 use crate::{
     Gateway,
     observed_stream::{ObservedStream, Report, Stage},
-    routing,
-    stream_event::{Counts, Kind, Reading},
+    record, routing,
+    stream_event::{Counts, Kind, Read, Reading},
 };
 
 /// What a call ran to: a complete answer, or a stream's head and its blocks with the stages that
@@ -35,6 +35,33 @@ pub(crate) enum RouteOutput<R, H, E: Send + 'static> {
         head: H,
         chunks: Box<ObservedStream<E>>,
     },
+}
+
+impl<R, H, E: Send + 'static> RouteOutput<R, H, E> {
+    pub(crate) fn stream_chunks(&mut self) -> Option<&mut ObservedStream<E>> {
+        match self {
+            Self::Stream { chunks, .. } => Some(chunks.as_mut()),
+            Self::Complete(_) => None,
+        }
+    }
+}
+
+/// Frame and observe a hosted response through the shared stream lifecycle.
+pub(crate) fn observed<R, H, E: Send + 'static>(
+    output: CallOutput<R, H, Bytes, E>,
+    read: Read,
+    headers: impl FnOnce(&H) -> Vec<(String, String)>,
+) -> RouteOutput<R, H, E> {
+    match output {
+        CallOutput::Complete(response) => RouteOutput::Complete(response),
+        CallOutput::Stream { head, chunks } => {
+            record::stream_head(headers(&head));
+            RouteOutput::Stream {
+                head,
+                chunks: Box::new(ObservedStream::new(sse::blocks(chunks).boxed(), read)),
+            }
+        }
+    }
 }
 
 /// What a hosted call ran to, a stream of it as the blocks it was read in.

@@ -102,3 +102,55 @@ async fn provider_errors_keep_their_status_and_openai_envelope(
     assert!(body["error"]["message"].is_string());
     assert!(!body.to_string().contains("test-key"));
 }
+
+#[rstest]
+#[tokio::test]
+async fn responses_respects_sanitized_client_header_forwarding(
+    #[values(false, true)] forward: bool,
+) {
+    let upstream = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(answer()))
+        .mount(&upstream)
+        .await;
+    let mut request = request(json!({"model":"public/model", "input":"hello", "store":false}));
+    request
+        .headers_mut()
+        .insert("x-review-marker", "forwarded".parse().unwrap());
+    request
+        .headers_mut()
+        .insert("x-api-key", "caller-value".parse().unwrap());
+    let response = support::app_forwarding_client_headers(
+        "openai/test-model",
+        &format!("{}/v1", upstream.uri()),
+        forward,
+    )
+    .oneshot(request)
+    .await
+    .unwrap();
+    assert_eq!(response.status(), 200);
+    let sent = upstream.received_requests().await.unwrap();
+    assert_eq!(
+        sent[0]
+            .headers
+            .get("x-review-marker")
+            .map(|v| v.to_str().unwrap()),
+        forward.then_some("forwarded")
+    );
+    assert_eq!(sent[0].headers["authorization"], "Bearer test-key");
+    assert!(!sent[0].headers.contains_key("x-api-key"));
+}
+
+#[rstest]
+#[case::missing(json!({"model":"public/model", "store":false}))]
+#[case::invalid(json!({"model":"public/model", "input":42, "store":false}))]
+#[tokio::test]
+async fn invalid_input_is_rejected_before_the_provider_call(#[case] body: Value) {
+    let upstream = MockServer::start().await;
+    let response = support::app("openai/test-model", &format!("{}/v1", upstream.uri()))
+        .oneshot(request(body))
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    assert!(upstream.received_requests().await.unwrap().is_empty());
+}

@@ -3,11 +3,8 @@
 use std::time::Duration;
 
 use axum::{Json, body::Bytes, http::HeaderMap, response::Response};
-use futures_util::StreamExt;
 use litellm_cache_response::CachePolicy;
 use litellm_config::Spelled;
-use litellm_framer::sse;
-use litellm_host::call::CallOutput;
 use litellm_host_http::Sse;
 use litellm_inference_messages::{
     MessagesBody, MessagesCall, MessagesRoute, MessagesSettings, MessagesShaping, VertexShaping,
@@ -34,7 +31,6 @@ use crate::{
     CallType, Checked, Error, Gateway, JsonObject,
     error::ErrorFormat,
     model_restamp::{ReportedModel, Stamp},
-    observed_stream::ObservedStream,
     pricing,
     record::{self, Recorder, ServedMessage},
     routing::{self, Host, Prompt, RouteAttempt, RouteChunks},
@@ -216,16 +212,9 @@ impl<H: Host> RouteAttempt for MessagesAttempt<'_, H> {
         };
         let machine = self.route.clone().machine(call, self.policy);
         let ran = litellm_host_http::run(machine, (), Recorder, None).await?;
-        Ok(match ran {
-            CallOutput::Complete(body) => RouteOutput::Complete(body),
-            CallOutput::Stream { head, chunks } => {
-                record::stream_head(head.headers.clone());
-                RouteOutput::Stream {
-                    head,
-                    chunks: Box::new(ObservedStream::new(sse::blocks(chunks).boxed(), read_event)),
-                }
-            }
-        })
+        Ok(stream_outcome::observed(ran, read_event, |head| {
+            head.headers.clone()
+        }))
     }
 
     fn counts(ran: &Self::Output) -> Option<Counts> {
@@ -233,10 +222,7 @@ impl<H: Host> RouteAttempt for MessagesAttempt<'_, H> {
     }
 
     fn stream_chunks(ran: &mut Self::Output) -> Option<&mut RouteChunks> {
-        match ran {
-            RouteOutput::Stream { chunks, .. } => Some(chunks.as_mut()),
-            RouteOutput::Complete(_) => None,
-        }
+        ran.stream_chunks()
     }
 
     fn stream_response_id(data: &str) -> Option<String> {

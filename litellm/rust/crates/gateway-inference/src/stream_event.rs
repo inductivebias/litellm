@@ -18,9 +18,10 @@ pub struct Counts {
 
 impl Counts {
     /// These counts over `earlier` ones, a count this event does not carry kept from them. A later prompt count of 0
-    /// is a gateway's placeholder for one it does not carry, where a later output count of 0 is the output.
+    /// preserves an earlier prompt count. Without an earlier count, 0 is measured usage.
     pub(crate) fn over(self, earlier: Self) -> Self {
-        let prompt = |later: Option<u64>, earlier| later.filter(|count| *count > 0).or(earlier);
+        let prompt =
+            |later: Option<u64>, earlier| later.filter(|count| *count > 0).or(earlier).or(later);
         Self {
             input_tokens: prompt(self.input_tokens, earlier.input_tokens),
             output_tokens: self.output_tokens.or(earlier.output_tokens),
@@ -74,6 +75,8 @@ impl Counts {
 pub enum Kind {
     /// Nothing a client would miss if another attempt answered instead.
     Lifecycle,
+    /// The provider sent the final response.
+    Finished,
     /// Generated output: the stream is the answer from here on.
     Content,
     /// The provider's error. `status` and `data` are what the provider answers a request with
@@ -157,6 +160,20 @@ mod tests {
                 cache_read_input_tokens: prompt,
             }
         );
+    }
+
+    #[rstest]
+    #[case::missing(None)]
+    #[case::zero(Some(0))]
+    #[case::positive(Some(10))]
+    fn the_first_prompt_count_keeps_zero_distinct_from_missing(#[case] count: Option<u64>) {
+        let reported = Counts {
+            input_tokens: count,
+            cache_read_input_tokens: count,
+            cache_creation_input_tokens: count,
+            ..Counts::default()
+        };
+        assert_eq!(reported.over(Counts::default()), reported);
     }
 
     #[rstest]
