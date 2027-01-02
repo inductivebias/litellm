@@ -33,12 +33,18 @@ pub(crate) fn is_responses(request: &Parts) -> bool {
     request.method == Method::POST && request.uri.path() == RESPONSES
 }
 
+pub(crate) fn is_chat(request: &Parts) -> bool {
+    request.method == Method::POST && request.uri.path() == "/v1/chat/completions"
+}
+
 pub(super) fn route(admit: &Admit, request: &Parts) -> Option<Reason> {
     let path = request.uri.path();
     // With `SERVER_ROOT_PATH=/v1`, both apps route `/v1/messages` as `/messages`.
     let root_path_takes_off_v1 =
         root_path::Settings::from_environment(&admit.environment).route(path) != path;
-    if !(is_messages(request) || is_responses(request)) || root_path_takes_off_v1 {
+    if !(is_messages(request) || is_responses(request) || is_chat(request))
+        || root_path_takes_off_v1
+    {
         return Some(Reason::new(Refused::Route, "unserved_route"));
     }
     if admit
@@ -54,7 +60,7 @@ pub(super) fn route(admit: &Admit, request: &Parts) -> Option<Reason> {
             "general_settings.pass_through_endpoints",
         ));
     }
-    if is_responses(request) {
+    if is_responses(request) || is_chat(request) {
         return (admit.config.litellm_settings.cache == Some(true)
             || admit.config.litellm_settings.cache_params.is_some())
         .then(|| Reason::new(Refused::Settings, "litellm_settings.cache"));

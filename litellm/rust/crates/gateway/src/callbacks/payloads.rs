@@ -153,7 +153,7 @@ impl LoggingPayloads {
     pub fn build(&self, entries: &CallState) -> Option<StandardLoggingPayload> {
         if !matches!(
             entries.call_type,
-            Some(CallType::AnthropicMessages | CallType::Aresponses)
+            Some(CallType::AnthropicMessages | CallType::Aresponses | CallType::Acompletion)
         ) {
             return None;
         }

@@ -194,6 +194,15 @@ impl Countable {
     /// `None` for a body with no list of messages.
     pub(crate) fn of(prompt: &Prompt<'_>) -> Option<Self> {
         let body = match prompt {
+            Prompt::Chat(body) => {
+                return Some(Self {
+                    messages: vec![
+                        json!({"role":"user","content":body.get("messages")?.to_string()}),
+                    ],
+                    tools: body.get("tools").cloned(),
+                    media: 0,
+                });
+            }
             Prompt::Messages(body) => body,
             Prompt::Responses(body) => return Self::responses(body),
         };

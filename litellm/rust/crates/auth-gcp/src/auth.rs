@@ -25,6 +25,10 @@ impl VertexAuth {
         }
     }
 
+    pub async fn metadata_access_token(&self) -> Result<litellm_secret_value::SecretValue, Error> {
+        self.identity.metadata_access_token().await
+    }
+
     pub async fn access_token(
         &self,
         config: &VertexConfig,

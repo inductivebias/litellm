@@ -73,7 +73,7 @@ pub fn invalid(error: serde_json::Error) -> Error {
     Error::InvalidResponse(ErrorDetail::invalid("stream event", error))
 }
 
-fn framing(error: SseError) -> Error {
+pub(crate) fn framing(error: SseError) -> Error {
     match &error {
         SseError::Body(body) if let Some(http) = tunnelled_http(body) => Error::Http(http.clone()),
         SseError::Body(_) | SseError::InvalidUtf8(_) => {

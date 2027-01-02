@@ -6,6 +6,7 @@
 
 mod base_model_billing;
 mod caching;
+pub mod chat;
 mod checked;
 pub mod client_headers;
 mod error;
@@ -73,6 +74,7 @@ pub struct Gateway<H> {
     messages_settings: MessagesSettings,
     pub messages: MessagesRoute,
     pub responses: ResponsesRoute,
+    pub chat: litellm_inference_chat::ChatCompletionsRoute,
     pub ocr: OcrRoute,
     pub router: litellm_router_core::Router,
     pub secrets: Arc<dyn SecretSource>,
@@ -239,6 +241,11 @@ impl<H: Host> Gateway<H> {
             routing: routing.into(),
             messages_settings,
             responses: ResponsesRoute::new(provider.clone(), auth.clone(), secrets.clone()),
+            chat: litellm_inference_chat::ChatCompletionsRoute::new(
+                provider.clone(),
+                auth.clone(),
+                secrets.clone(),
+            ),
             messages: MessagesRoute::new(provider, auth.clone(), secrets.clone())
                 .with_pricing(pricing.clone()),
             cost_map,
@@ -267,6 +274,7 @@ pub fn router<H: Host>(gateway: Arc<Gateway<H>>) -> Router {
     Router::new()
         .route("/v1/messages", post(messages::create::<H>))
         .route("/v1/responses", post(responses::create::<H>))
+        .route("/v1/chat/completions", post(chat::create::<H>))
         .route("/ocr", post(ocr::create::<H>))
         .route("/v1/ocr", post(ocr::create::<H>))
         .layer(axum::extract::DefaultBodyLimit::max(

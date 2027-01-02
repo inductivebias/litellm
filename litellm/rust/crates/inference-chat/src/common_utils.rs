@@ -17,6 +17,7 @@ const HEADER_CONTEXT: &str = "chat completions";
 const CLIENT_SIDE_CREDENTIAL: &str = "client-side credential needs general_settings.allow_client_side_credentials or the deployment's configurable_clientside_auth_params";
 
 pub(super) enum ChatProvider {
+    VertexAi,
     Anthropic,
     Bedrock,
     OpenaiLike,
@@ -25,6 +26,7 @@ pub(super) enum ChatProvider {
 impl ChatProvider {
     pub(super) fn config(self) -> &'static dyn BaseConfig {
         match self {
+            Self::VertexAi => &litellm_llms::vertex_ai::chat::transformation::VERTEX_AI_CHAT_CONFIG,
             Self::Anthropic => &ANTHROPIC_CHAT_COMPLETIONS_CONFIG,
             Self::Bedrock => &BEDROCK_CHAT_COMPLETIONS_CONFIG,
             Self::OpenaiLike => &OPENAI_LIKE_CHAT_COMPLETIONS_CONFIG,
@@ -34,6 +36,7 @@ impl ChatProvider {
 
 pub(super) fn chat_completions_provider(provider: LlmProviders) -> Option<ChatProvider> {
     match provider {
+        LlmProviders::VertexAi => Some(ChatProvider::VertexAi),
         LlmProviders::Anthropic => Some(ChatProvider::Anthropic),
         LlmProviders::Bedrock => Some(ChatProvider::Bedrock),
         LlmProviders::OpenaiLike => Some(ChatProvider::OpenaiLike),

@@ -231,6 +231,14 @@ pub fn unsupported_param(
     {
         return Some(Decline::new("streaming"));
     }
+    unsupported_param_names(supported, config, optional_params)
+}
+
+pub fn unsupported_param_names(
+    supported: &'static [(&'static str, &'static str)],
+    config: &'static [&'static str],
+    optional_params: &Map<String, Value>,
+) -> Option<Decline> {
     optional_params
         .keys()
         .any(|key| {

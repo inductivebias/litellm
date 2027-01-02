@@ -47,6 +47,24 @@ pub(crate) fn validate(
         {
             return Err(Error::ProviderNotAllowed);
         }
+        if resolved.provider == LlmProviders::VertexAi {
+            let vertex = &params.vertex;
+            if !resolved.model.starts_with("gemini-") || resolved.model.contains('/') {
+                return Err(Error::ProviderNotAllowed);
+            }
+            if params.api_key.is_some()
+                || params.api_base.is_some()
+                || vertex.vertex_credentials.is_some()
+                || vertex.vertex_ai_credentials.is_some()
+                || vertex.vertex_ai_project.is_some()
+                || vertex.vertex_ai_location.is_some()
+                || vertex.vertex_project.is_none()
+                || vertex.vertex_location.is_none()
+                || environment.get("GCE_METADATA_HOST").is_some()
+            {
+                return Err(Error::DirectCredentialsRequired);
+            }
+        }
         if params.litellm_credential_name.is_some()
             || params
                 .api_key
@@ -114,6 +132,32 @@ mod tests {
         if !accepted {
             assert!(matches!(result, Err(Error::ProviderNotAllowed)));
         }
+    }
+
+    #[rstest]
+    #[case::metadata_only("", None, true)]
+    #[case::api_key(", api_key: caller-token", None, false)]
+    #[case::custom_url(", api_base: 'https://disallowed.invalid'", None, false)]
+    #[case::file(", vertex_credentials: /tmp/key.json", None, false)]
+    #[case::legacy_credentials(", vertex_ai_credentials: /tmp/key.json", None, false)]
+    #[case::metadata_override("", Some(("GCE_METADATA_HOST", "disallowed.invalid")), false)]
+    fn vertex_requires_the_existing_metadata_identity(
+        #[case] extra: &str,
+        #[case] env: Option<(&str, &str)>,
+        #[case] allowed: bool,
+    ) {
+        let configured = config(&format!(
+            "model: vertex_ai/gemini-test, vertex_project: project, vertex_location: global{extra}"
+        ));
+        let result = validate(
+            &configured,
+            &|name: &str| {
+                env.filter(|(key, _)| *key == name)
+                    .map(|(_, v)| v.to_owned())
+            },
+            &PROVIDERS,
+        );
+        assert_eq!(result.is_ok(), allowed);
     }
 
     #[rstest]

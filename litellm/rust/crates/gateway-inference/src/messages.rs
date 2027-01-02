@@ -507,6 +507,7 @@ impl From<MessagesStreamUsage> for Counts {
             output_tokens: usage.output_tokens,
             cache_creation_input_tokens: usage.cache_creation_input_tokens,
             cache_read_input_tokens: usage.cache_read_input_tokens,
+            reasoning_tokens: None,
         }
     }
 }
@@ -749,7 +750,7 @@ mod tests {
         let read = match message_start(event, "public") {
             Stamp::Later => None,
             Stamp::Never => Some(None),
-            Stamp::Now(data) => Some(Some(data)),
+            Stamp::Now(data) | Stamp::Again(data) => Some(Some(data)),
         };
 
         assert_eq!(read.as_ref().map(|named| named.as_deref()), expected);

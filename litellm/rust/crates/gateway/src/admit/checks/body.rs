@@ -68,6 +68,49 @@ pub(in crate::admit) fn responses_fields(_: &Admit, fields: &Map<String, Value>)
     .map(|(over, _)| Reason::new(Refused::Body, over))
 }
 
+pub(in crate::admit) fn chat_fields(_: &Admit, fields: &Map<String, Value>) -> Option<Reason> {
+    let supported = [
+        "model",
+        "messages",
+        "max_tokens",
+        "max_completion_tokens",
+        "stream",
+        "stream_options",
+        "temperature",
+        "top_p",
+        "stop",
+        "tools",
+        "tool_choice",
+        "parallel_tool_calls",
+        "reasoning_effort",
+        "response_format",
+        "metadata",
+    ];
+    let refused = if fields.keys().any(|key| !supported.contains(&key.as_str())) {
+        Some("unread_key")
+    } else if !fields.get("model").is_some_and(Value::is_string)
+        || !fields.get("messages").is_some_and(Value::is_array)
+    {
+        Some("unreadable")
+    } else if fields
+        .get("metadata")
+        .is_some_and(|v| !v.is_null() && !is_a_user_id(v))
+    {
+        Some("metadata")
+    } else if fields.get("tools").is_some_and(|v| {
+        !v.as_array().is_some_and(|tools| {
+            tools
+                .iter()
+                .all(|tool| tool.get("type").and_then(Value::as_str) == Some("function"))
+        })
+    }) {
+        Some("hosted_tool")
+    } else {
+        None
+    };
+    refused.map(|over| Reason::new(Refused::Body, over))
+}
+
 /// A key the Messages request type does not name is sent on to the provider by the Rust route,
 /// and the proxy reads its own (`user`, `tags`, `timeout`, `fallbacks`). The Rust route reads
 /// the request's messages settings (`drop_params`, `additional_drop_params`) as the proxy does.

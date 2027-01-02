@@ -32,14 +32,20 @@ pub enum AuthScheme {
     },
     /// A bearer acquired when the request is sent, from a token source such as a cloud SDK
     /// or a caller-supplied callable.
-    Token { provider: TokenProviderHandle },
+    Token {
+        provider: TokenProviderHandle,
+    },
     /// An Entra ID token minted from the config's Azure inputs when the request is sent, as
     /// Python's `get_azure_ad_token` does. Inputs that yield no token leave the call
     /// unauthenticated.
-    AzureAdToken { inputs: Box<AzureAuthInputs> },
+    AzureAdToken {
+        inputs: Box<AzureAuthInputs>,
+    },
     /// A configured Entra ID token (`azure_ad_token`), set under Python's `Authorization` key
     /// as an Entra ID token minted at send time is.
-    AzureAdTokenValue { secret: SecretValue },
+    AzureAdTokenValue {
+        secret: SecretValue,
+    },
     /// An Entra ID token only Python's `get_azure_ad_token` can mint (username and password,
     /// OIDC references, token refresh), asked of the host when the request is sent. A host
     /// answer without a token leaves the call unauthenticated.
@@ -54,7 +60,10 @@ pub enum AuthScheme {
     /// Claude on Vertex AI's Google login, Python's `VertexBase.load_auth`, from the deployment's
     /// Vertex params. [`log_in_to_vertex`] runs it before the URL is built, since the login can
     /// name the project the URL is addressed to.
-    GcpAccessToken { params: Box<VertexParams> },
+    GcpAccessToken {
+        params: Box<VertexParams>,
+    },
+    GcpMetadata,
     /// AWS SigV4 over the bytes that go on the wire, so the handler signs after the body is
     /// serialized.
     AwsSigV4 {
@@ -226,6 +235,13 @@ pub async fn resolve_auth(
                     CredentialPlacement::Bearer,
                     token.secret().expose(),
                 ),
+                signer: None,
+            })
+        }
+        AuthScheme::GcpMetadata => {
+            let token = services.gcp.metadata_access_token().await?;
+            Ok(Authenticated {
+                headers: with_credential(headers, CredentialPlacement::Bearer, token.expose()),
                 signer: None,
             })
         }

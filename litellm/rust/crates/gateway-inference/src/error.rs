@@ -308,6 +308,10 @@ impl Error {
         format!("event: error\ndata: {}\n\n", self.body(None))
     }
 
+    pub(crate) fn chat_sse_frame(&self) -> String {
+        format!("data: {}\n\n", self.openai_body())
+    }
+
     pub(crate) fn responses_sse_frame(&self) -> String {
         let mut body = self.openai_body()["error"].clone();
         body["type"] = json!("error");

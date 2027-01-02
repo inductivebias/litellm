@@ -12,6 +12,7 @@ use litellm_llms_types::formats::chat_completions::ChatCompletionsUsage;
 pub struct Counts {
     pub(crate) input_tokens: Option<u64>,
     pub(crate) output_tokens: Option<u64>,
+    pub(crate) reasoning_tokens: Option<u64>,
     pub(crate) cache_creation_input_tokens: Option<u64>,
     pub(crate) cache_read_input_tokens: Option<u64>,
 }
@@ -25,6 +26,7 @@ impl Counts {
         Self {
             input_tokens: prompt(self.input_tokens, earlier.input_tokens),
             output_tokens: self.output_tokens.or(earlier.output_tokens),
+            reasoning_tokens: self.reasoning_tokens.or(earlier.reasoning_tokens),
             cache_creation_input_tokens: prompt(
                 self.cache_creation_input_tokens,
                 earlier.cache_creation_input_tokens,
@@ -39,12 +41,18 @@ impl Counts {
     /// The counts as Python's litellm `Usage` holds a Messages answer's: the cache tokens folded
     /// into `prompt_tokens`, the reads also named as `cached_tokens`.
     pub(crate) fn messages_usage(self) -> ChatCompletionsUsage {
-        usage_from_parts(
+        let mut usage = usage_from_parts(
             self.input_tokens.unwrap_or(0),
             self.output_tokens.unwrap_or(0),
             self.cache_read_input_tokens.unwrap_or(0),
             self.cache_creation_input_tokens.unwrap_or(0),
-        )
+        );
+        if let Some(reasoning) = self.reasoning_tokens {
+            let details = usage.completion_tokens_details.get_or_insert_default();
+            details.reasoning_tokens = Some(reasoning);
+            details.text_tokens = usage.completion_tokens.checked_sub(reasoning);
+        }
+        usage
     }
 
     /// These counts with the output tokens the route priced the stream at through `cost`, in place of what the
@@ -144,12 +152,14 @@ mod tests {
             output_tokens: Some(2),
             cache_creation_input_tokens: Some(1_000),
             cache_read_input_tokens: Some(1_000),
+            reasoning_tokens: None,
         };
         let later = Counts {
             input_tokens: later_prompt,
             output_tokens: later_output,
             cache_creation_input_tokens: later_prompt,
             cache_read_input_tokens: later_prompt,
+            reasoning_tokens: None,
         };
         assert_eq!(
             later.over(started),
@@ -158,6 +168,7 @@ mod tests {
                 output_tokens: output,
                 cache_creation_input_tokens: prompt,
                 cache_read_input_tokens: prompt,
+                reasoning_tokens: None,
             }
         );
     }
