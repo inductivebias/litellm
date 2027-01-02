@@ -1,3 +1,5 @@
+use crate::types::{ChatOutput, ChatStreamHead};
+use futures_util::StreamExt;
 use litellm_host::{lifecycle::ExecutionEvent, observation::ObservationSender};
 use std::time::Duration;
 
@@ -9,7 +11,6 @@ use litellm_llms::base_llm::{
     chat::transformation::BaseConfig,
     chat::transformation::ProviderChatResponseData,
 };
-use litellm_llms_types::formats::chat_completions::ChatCompletionsResponse;
 use litellm_secrets::source::Secrets;
 use serde_json::Value;
 
@@ -31,7 +32,7 @@ pub(super) async fn execute(
     cache_options: Option<litellm_cache_response::CachePolicy>,
     interceptors: &impl Interceptors<Error>,
     observers: Option<&ObservationSender>,
-) -> Result<ChatCompletionsResponse, Error> {
+) -> Result<ChatOutput, Error> {
     let validated = config.validate_environment(
         string_headers(call.extra_headers)?,
         call.api_key.as_deref(),
@@ -45,9 +46,29 @@ pub(super) async fn execute(
         &call.optional_params,
         &|key| secrets.get(key),
     )?;
-    let body = config
-        .transform_request(provider.model, call.messages, call.optional_params.clone())?
-        .body;
+    let transformed =
+        config.transform_request(provider.model, call.messages, call.optional_params.clone())?;
+    let body = transformed.body;
+    let stream = match body.get("stream") {
+        None | Some(Value::Bool(false)) => None,
+        Some(Value::Bool(true)) => Some(
+            config
+                .model_response_iterator(transformed.stream_shape)
+                .ok_or_else(|| {
+                    Error::Declined(litellm_core_utils::decline::Decline::new(
+                        "chat provider streaming",
+                    ))
+                })?,
+        ),
+        Some(_) => {
+            return Err(Error::invalid_request(
+                litellm_llms::ErrorDetail::Expected {
+                    subject: "stream",
+                    expected: "a boolean",
+                },
+            ));
+        }
+    };
     let environment = ValidatedEnvironment {
         headers: with_default_headers(validated.headers, config.default_headers()),
         auth: validated.auth,
@@ -82,7 +103,7 @@ pub(super) async fn execute(
         identity,
         cache.as_ref().map(|_| &wire),
     );
-    litellm_inference::caching::execute_unary::<super::route::ChatCompletions, _, _>(
+    litellm_inference::caching::execute_streaming::<super::route::ChatCompletions, _, _>(
         cache_request,
         cache.as_ref().map(|cache| cache.service.clone()),
         cache.as_ref().map(|cache| cache.options(cache_options)),
@@ -105,11 +126,47 @@ pub(super) async fn execute(
             let response = litellm_inference::outbound::send(outbound, http).await?;
 
             let status = response.status();
-            let text = response.text().await.map_err(litellm_http::Error::from)?;
-
             if !status.is_success() {
+                let text = response.text().await.map_err(litellm_http::Error::from)?;
                 return Err(litellm_http::Error::upstream(status.as_u16(), text).into());
             }
+            if let Some(stream) = stream {
+                let headers = response
+                    .headers()
+                    .iter()
+                    .filter_map(|(name, value)| {
+                        Some((name.to_string(), value.to_str().ok()?.to_owned()))
+                    })
+                    .collect();
+                let bytes = response
+                    .bytes_stream()
+                    .map(|chunk| {
+                        chunk.map_err(|error| {
+                            std::io::Error::other(litellm_http::Error::from(error))
+                        })
+                    })
+                    .boxed();
+                let chunks = stream
+                    .run(bytes)
+                    .map(|chunk| {
+                        chunk
+                            .and_then(|chunk| {
+                                litellm_llms::base_llm::chat::streaming::encode(&chunk)
+                            })
+                            .map_err(Error::from)
+                    })
+                    .chain(futures_util::stream::once(async {
+                        Ok(bytes::Bytes::from_static(
+                            litellm_llms::base_llm::sse::DONE_FRAME,
+                        ))
+                    }))
+                    .boxed();
+                return Ok(ChatOutput::Stream {
+                    head: ChatStreamHead { headers },
+                    chunks,
+                });
+            }
+            let text = response.text().await.map_err(litellm_http::Error::from)?;
             let raw = RawResponse::new(text.clone());
             if let Some(observers) = observers {
                 observers.emit(litellm_host::lifecycle::CallEvent::Execution(
@@ -129,6 +186,7 @@ pub(super) async fn execute(
             })?;
             config
                 .transform_response(provider.model, ProviderChatResponseData { body })
+                .map(ChatOutput::Complete)
                 .map_err(Error::from)
                 .map_err(Error::after_send)
         },
@@ -289,7 +347,8 @@ mod tests {
             None,
         )
         .await
-        .expect_err("the upstream failure fails the call");
+        .err()
+        .expect("the upstream failure fails the call");
 
         assert!(
             error

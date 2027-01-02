@@ -46,9 +46,14 @@ pub struct LoggedRequest {
 
 impl LoggedRequest {
     /// Keeps a Responses prompt and its parameters for the same callbacks as Messages.
-    pub fn record_responses_body(&mut self, body: &Map<String, Value>, max_base64_length: usize) {
+    pub fn record_openai_body(
+        &mut self,
+        body: &Map<String, Value>,
+        prompt: &str,
+        max_base64_length: usize,
+    ) {
         self.messages = truncate_base64(
-            body.get("input").cloned().unwrap_or(Value::Null),
+            body.get(prompt).cloned().unwrap_or(Value::Null),
             max_base64_length,
         );
         self.model_parameters = body
@@ -56,7 +61,7 @@ impl LoggedRequest {
             .filter(|(key, _)| {
                 !matches!(
                     key.as_str(),
-                    "model" | "input" | "metadata" | "api_key" | "api_base"
+                    "model" | "input" | "messages" | "metadata" | "api_key" | "api_base"
                 )
             })
             .map(|(key, value)| {

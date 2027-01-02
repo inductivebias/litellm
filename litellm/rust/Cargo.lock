@@ -4452,6 +4452,7 @@ dependencies = [
  "litellm-host-http",
  "litellm-http",
  "litellm-inference",
+ "litellm-inference-chat",
  "litellm-inference-messages",
  "litellm-inference-ocr",
  "litellm-inference-responses",
@@ -4613,12 +4614,14 @@ dependencies = [
 name = "litellm-inference-chat"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "futures-util",
  "litellm-auth",
  "litellm-cache-memory",
  "litellm-cache-response",
  "litellm-core-utils",
  "litellm-error",
+ "litellm-framer",
  "litellm-host",
  "litellm-host-rust",
  "litellm-http",

@@ -175,6 +175,7 @@ impl BaseConfig for OpenAILikeChatConfig {
         };
 
         Ok(ChatCompletionsResponse {
+            extra: Default::default(),
             created: body
                 .get("created")
                 .and_then(Value::as_u64)
@@ -456,6 +457,7 @@ fn normalize_choice(position: usize, choice: &Value) -> Result<ChatCompletionsCh
             .and_then(Value::as_u64)
             .unwrap_or(position as u64),
         message: ChatCompletionsChoiceMessage {
+            extra: Default::default(),
             role: message
                 .get("role")
                 .and_then(Value::as_str)

@@ -315,11 +315,13 @@ impl BaseConfig for AnthropicConfig {
             .collect();
 
         Ok(ChatCompletionsResponse {
+            extra: Default::default(),
             created: unix_now(),
             model: body.model,
             choices: vec![ChatCompletionsChoice {
                 index: 0,
                 message: ChatCompletionsChoiceMessage {
+                    extra: Default::default(),
                     role: "assistant".to_string(),
                     content: (!text.is_empty()).then_some(text),
                     reasoning_content: (!thinking_blocks.is_empty())

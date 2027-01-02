@@ -48,19 +48,37 @@ impl ChatCompletionsRoute {
         interceptors: &impl litellm_host::interceptors::Interceptors<Error>,
         options: impl Into<litellm_inference::CallOptions>,
     ) -> Result<ChatCompletionsResponse, Error> {
+        let params = match &request.optional_params {
+            types::OptionalParams::OpenAi { params, .. }
+            | types::OptionalParams::ProviderMapped(params) => params,
+        };
+        if params.get("stream") == Some(&serde_json::Value::Bool(true)) {
+            return Err(Error::Declined(litellm_core_utils::decline::Decline::new(
+                "use the hosted chat machine for streaming",
+            )));
+        }
         let litellm_inference::CallOptions {
             cache: cache_options,
             observers,
         } = options.into();
-        litellm_host::lifecycle::observe_unary(
-            observers.clone(),
-            self.run(
-                request.into(),
-                cache_options,
-                interceptors,
-                observers.as_ref(),
-            ),
-        )
+        litellm_host::lifecycle::observe_unary(observers.clone(), async {
+            match self
+                .run(
+                    request.into(),
+                    cache_options,
+                    interceptors,
+                    observers.as_ref(),
+                )
+                .await?
+            {
+                types::ChatOutput::Complete(response) => Ok(response),
+                types::ChatOutput::Stream { .. } => {
+                    Err(Error::Declined(litellm_core_utils::decline::Decline::new(
+                        "use the hosted chat machine for streaming",
+                    )))
+                }
+            }
+        })
         .await
     }
 
@@ -69,7 +87,7 @@ impl ChatCompletionsRoute {
         model = %call.model,
         provider,
         resolved_model,
-        stream = false,
+        stream,
         outcome
     ))]
     async fn run(
@@ -78,8 +96,8 @@ impl ChatCompletionsRoute {
         cache_options: Option<litellm_cache_response::CachePolicy>,
         interceptors: &impl litellm_host::interceptors::Interceptors<Error>,
         observers: Option<&ObservationSender>,
-    ) -> Result<ChatCompletionsResponse, Error> {
-        litellm_inference::diagnostic::unary(async {
+    ) -> Result<types::ChatOutput, Error> {
+        litellm_inference::diagnostic::call(async {
             let model = call.model.clone();
             let custom_llm_provider = call.custom_llm_provider.clone();
             let provider =
@@ -88,26 +106,28 @@ impl ChatCompletionsRoute {
                 .ok_or_else(|| Error::InvalidProvider(<&str>::from(provider.provider).to_string()))?
                 .config();
             let call = common_utils::resolve_request(call, provider.model, config)?;
+            tracing::Span::current().record(
+                "stream",
+                call.optional_params.get("stream") == Some(&serde_json::Value::Bool(true)),
+            );
             litellm_inference::diagnostic::record_provider(
                 provider.model,
                 <&'static str>::from(provider.provider),
             );
             let secrets = self.secrets.resolve(&config.secret_names()).await?;
-            let execute: futures_util::future::BoxFuture<
-                '_,
-                Result<ChatCompletionsResponse, Error>,
-            > = Box::pin(handler::execute(
-                &self.http,
-                &self.auth,
-                config,
-                provider,
-                call,
-                secrets,
-                self.cache.clone(),
-                cache_options,
-                interceptors,
-                observers,
-            ));
+            let execute: futures_util::future::BoxFuture<'_, Result<types::ChatOutput, Error>> =
+                Box::pin(handler::execute(
+                    &self.http,
+                    &self.auth,
+                    config,
+                    provider,
+                    call,
+                    secrets,
+                    self.cache.clone(),
+                    cache_options,
+                    interceptors,
+                    observers,
+                ));
             execute.await
         })
         .await

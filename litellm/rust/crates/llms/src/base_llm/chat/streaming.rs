@@ -19,6 +19,28 @@ pub fn event_stream(bytes: ByteStream) -> ChatChunkStream {
     sse::event_stream(bytes, is_done)
 }
 
+pub fn terminated_event_stream(bytes: ByteStream) -> ChatChunkStream {
+    use futures_util::TryStreamExt;
+    let frames = litellm_framer::frames(bytes, litellm_framer::sse::SseCodec::default()).boxed();
+    futures_util::stream::try_unfold(frames, |mut frames| async move {
+        let event =
+            frames
+                .try_next()
+                .await
+                .map_err(sse::framing)?
+                .ok_or(Error::InvalidResponse(crate::ErrorDetail::Expected {
+                    subject: "chat stream ending",
+                    expected: "[DONE]",
+                }))?;
+        if is_done(&event) {
+            return Ok(None);
+        }
+        let chunk = serde_json::from_str(&event.data).map_err(sse::invalid)?;
+        Ok(Some((chunk, frames)))
+    })
+    .boxed()
+}
+
 pub fn decode(wire: &[u8]) -> Result<Vec<ChatCompletionChunk>, Error> {
     sse::decode(wire, is_done)
 }

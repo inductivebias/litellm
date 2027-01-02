@@ -79,3 +79,9 @@ pub struct ResolvedChatCompletionsRequest {
     pub extra_headers: Option<Map<String, Value>>,
     pub timeout: Option<Duration>,
 }
+
+pub type ChatOutput = litellm_host::call::OutputOf<crate::route::ChatCompletions>;
+
+pub struct ChatStreamHead {
+    pub headers: Vec<(String, String)>,
+}

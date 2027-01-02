@@ -449,7 +449,8 @@ impl Admit {
     ) -> Result<Request, (Box<Request>, Reason)> {
         let (mut parts, body) = request.into_parts();
         let responses = checks::is_responses(&parts);
-        let verified = self.verified_reads() && (checks::is_messages(&parts) || responses);
+        let chat = checks::is_chat(&parts);
+        let verified = self.verified_reads() && (checks::is_messages(&parts) || responses || chat);
         if self.is_scrape(&parts) {
             return match checks::SCRAPE.iter().find_map(|check| check(&self, &parts)) {
                 Some(reason) => Err(refuse(parts, body, reason)),
@@ -509,7 +510,9 @@ impl Admit {
                 Reason::new(Refused::Body, "unreadable"),
             ));
         };
-        let body_fields = if responses {
+        let body_fields = if chat {
+            checks::chat_fields
+        } else if responses {
             checks::responses_fields
         } else {
             checks::body_fields
@@ -531,7 +534,9 @@ impl Admit {
                 Reason::new(Refused::Credential, "team_owned_deployment"),
             ));
         }
-        let model_check = if responses {
+        let model_check = if chat {
+            checks::chat_model
+        } else if responses {
             checks::responses_model
         } else {
             checks::model

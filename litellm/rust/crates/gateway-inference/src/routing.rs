@@ -132,6 +132,7 @@ pub trait RouteAttempt: Send + Sync {
 /// and the host decides how it is counted.
 #[derive(Clone, Copy)]
 pub enum Prompt<'a> {
+    Chat(&'a Map<String, Value>),
     /// A Messages body: its `system`, its `messages` and its `tools`.
     Messages(&'a Map<String, Value>),
     /// A Responses body: its input items, instructions and tools.

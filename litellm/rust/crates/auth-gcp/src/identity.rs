@@ -46,6 +46,44 @@ impl GcpAuth {
         }
     }
 
+    pub async fn metadata_access_token(&self) -> Result<SecretValue, Error> {
+        if [
+            "GCE_METADATA_HOST",
+            "HTTP_PROXY",
+            "HTTPS_PROXY",
+            "ALL_PROXY",
+            "http_proxy",
+            "https_proxy",
+            "all_proxy",
+        ]
+        .iter()
+        .any(|name| {
+            litellm_env::Lookup::get(&litellm_env::ProcessEnvironment, name)
+                .is_some_and(|value| !value.is_empty())
+        }) {
+            return Err(Error::InvalidConfiguration(
+                ErrorDetail::RequestControlledEndpoint {
+                    provider: "GCP metadata",
+                },
+            ));
+        }
+        let key = CredentialCacheKey::MetadataOnly;
+        let provider = self
+            .load_keyed(key.clone(), async {
+                let credentials = mds::Builder::default()
+                    .with_endpoint("http://169.254.169.254")
+                    .with_scopes([CLOUD_PLATFORM_SCOPE])
+                    .build_access_token_credentials()
+                    .map_err(auth_acquisition_error)?;
+                Ok(Arc::new(SdkTokenSource {
+                    credentials,
+                    project_id: None,
+                }) as Arc<dyn GcpTokenSource>)
+            })
+            .await?;
+        self.token_evicting(&key, provider.as_ref()).await
+    }
+
     pub async fn access_token(&self, source: CredentialSource) -> Result<SecretValue, Error> {
         self.load_provider(source).await?.fetch_token().await
     }
@@ -438,6 +476,7 @@ pub(crate) enum CredentialCacheKey {
     Trusted([u8; 32]),
     ApplicationCredentials(String),
     Adc,
+    MetadataOnly,
     /// A key file known by its version on disk, so a rotated file loads anew.
     KeyFile {
         path: String,

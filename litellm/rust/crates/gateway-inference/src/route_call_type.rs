@@ -10,6 +10,8 @@ pub fn call_type(path: &str) -> Option<CallType> {
         Some(CallType::AnthropicMessages)
     } else if path.ends_with("/ocr") {
         Some(CallType::Aocr)
+    } else if path == "/v1/chat/completions" {
+        Some(CallType::Acompletion)
     } else if path == "/v1/responses" {
         Some(CallType::Aresponses)
     } else {

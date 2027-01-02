@@ -333,6 +333,7 @@ pub fn standard_logging_payload(
         .and_then(|response| response.get("usage"))
         .and_then(Value::as_object)
     {
+        Some(usage) if !responses => usage.clone(),
         Some(usage) => {
             let mut normalized = usage.clone();
             normalized.insert(
@@ -418,7 +419,11 @@ pub fn standard_logging_payload(
         call_type: entries.call_type,
         cache_hit: Some(cache_hit),
         cache_key: None,
-        stream: (entries.stream() && (response.is_some() || responses)).then_some(true),
+        stream: (entries.stream()
+            && (response.is_some()
+                || responses
+                || entries.call_type == Some(litellm_gateway_inference::CallType::Acompletion)))
+        .then_some(true),
         status: match raised {
             true => Status::Failure,
             false => Status::Success,
@@ -437,7 +442,10 @@ pub fn standard_logging_payload(
         metadata: Metadata {
             requester_metadata: logged.requester_metadata.clone(),
             requester_custom_headers: facts.requester_custom_headers.clone(),
-            usage_object: (!responses || !usage.is_empty()).then(|| usage.clone()),
+            usage_object: (!(responses
+                || entries.call_type == Some(litellm_gateway_inference::CallType::Acompletion))
+                || !usage.is_empty())
+            .then(|| usage.clone()),
             used_client_oauth_token: used_client_oauth_token(
                 client_sent_oauth_token,
                 provider.as_deref(),
@@ -782,6 +790,42 @@ mod tests {
     type Scenario = fn(&mut CallState, &Arc<Deployment>);
 
     #[rstest]
+    fn chat_logging_uses_measured_usage_and_verified_identity() {
+        let payload = built(
+            |entries, deployment| {
+                requested(entries, true);
+                served(entries, deployment, complete_message());
+                entries.call_type = Some(CallType::Acompletion);
+                entries.served_message = None;
+                entries.charged.end_user_id = Some("verified-user".to_owned());
+                entries.logged_request.record_openai_body(
+                    &object(json!({
+                        "messages":[{"role":"user","content":"hello"}],
+                        "metadata":{"user_id":"verified-user"}
+                    })),
+                    "messages",
+                    1000,
+                );
+                entries.served_response = Some(json!({"id":"chat-test","choices":[],
+                "usage":{"prompt_tokens":4,"completion_tokens":66,"total_tokens":70,
+                    "completion_tokens_details":{"reasoning_tokens":65}}}));
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(payload["call_type"], "acompletion");
+        assert_eq!(payload["end_user"], "verified-user");
+        assert_eq!(payload["prompt_tokens"], 4);
+        assert_eq!(payload["completion_tokens"], 66);
+        assert_eq!(payload["total_tokens"], 70);
+        assert_eq!(
+            payload["metadata"]["usage_object"]["completion_tokens_details"]["reasoning_tokens"],
+            65
+        );
+        assert_eq!(payload["stream"], true);
+    }
+
+    #[rstest]
     fn responses_logging_keeps_native_history_usage_and_verified_end_user() {
         let payload = built(|entries, deployment| {
             requested(entries, false);
@@ -789,10 +833,10 @@ mod tests {
             entries.call_type = Some(CallType::Aresponses);
             entries.served_message = None;
             entries.charged.end_user_id = Some("verified-user".to_owned());
-            entries.logged_request.record_responses_body(&object(json!({
+            entries.logged_request.record_openai_body(&object(json!({
                 "input":[{"role":"user","content":"hello"}], "instructions":"be brief", "store":false,
                 "metadata":{"user_id":"verified-user"}
-            })), 1000);
+            })), "input", 1000);
             entries.served_response = Some(json!({"id":"response-test","model":"test-model","output":[],
                 "usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,
                     "input_tokens_details":{"cached_tokens":4},"output_tokens_details":{"reasoning_tokens":2}}}));

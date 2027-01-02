@@ -43,3 +43,10 @@ E7. "Vertex: Google refused or could not complete the token refresh."
 E8. "The file (path) holds gdch_service_account credentials, which the Rust Vertex AI login does not support."
 
 E9. "Vertex: the service account impersonation URL must use https unless it names this machine."
+
+## Restricted Gemini Chat Completions
+
+Legacy. The standalone Gemini route selects metadata-only Google SDK credentials,
+with cached renewal. Its cache is separate from ADC, and the gateway rejects
+metadata-host overrides. No file, profile, executable, API-key, or ADC fallback
+is attempted. Existing Vertex Messages login behavior is unchanged.

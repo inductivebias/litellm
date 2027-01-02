@@ -75,7 +75,7 @@ pub(in crate::admit) fn model(
     fields: &Map<String, Value>,
     team_id: Option<&str>,
 ) -> Option<Reason> {
-    model_for(admit, fields, team_id, false)
+    model_for(admit, fields, team_id, Surface::Messages)
 }
 
 pub(in crate::admit) fn responses_model(
@@ -83,14 +83,29 @@ pub(in crate::admit) fn responses_model(
     fields: &Map<String, Value>,
     team_id: Option<&str>,
 ) -> Option<Reason> {
-    model_for(admit, fields, team_id, true)
+    model_for(admit, fields, team_id, Surface::Responses)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Surface {
+    Messages,
+    Responses,
+    Chat,
+}
+
+pub(in crate::admit) fn chat_model(
+    admit: &Admit,
+    fields: &Map<String, Value>,
+    team_id: Option<&str>,
+) -> Option<Reason> {
+    model_for(admit, fields, team_id, Surface::Chat)
 }
 
 fn model_for(
     admit: &Admit,
     fields: &Map<String, Value>,
     team_id: Option<&str>,
-    responses: bool,
+    surface: Surface,
 ) -> Option<Reason> {
     let model = fields.get("model").and_then(Value::as_str)?;
     let Some(reached) = admit.router.reach_for_team(model, team_id) else {
@@ -103,8 +118,8 @@ fn model_for(
             let group = &reached.group;
             match (reached.served, hop) {
                 (false, _) => Some(format!("router_settings fallback to {group}").into()),
-                (true, 0) => unserved_in_group(admit, reached, responses),
-                (true, _) => unserved_in_group(admit, reached, responses)
+                (true, 0) => unserved_in_group(admit, reached, surface),
+                (true, _) => unserved_in_group(admit, reached, surface)
                     .map(|over| format!("router_settings fallback to {group}: {over}").into()),
             }
         })
@@ -113,7 +128,7 @@ fn model_for(
 
 /// What a router setting the Rust host does not serve for the group `reached`, or the first of
 /// its deployments the Rust app does not serve as Python does, is over.
-fn unserved_in_group(admit: &Admit, reached: &Reached, responses: bool) -> Option<Box<str>> {
+fn unserved_in_group(admit: &Admit, reached: &Reached, surface: Surface) -> Option<Box<str>> {
     let group = reached.group.as_str();
     super::router::group(&admit.config.router_settings, group)
         .or_else(|| admit.host.unhandled_step(reached))
@@ -123,7 +138,7 @@ fn unserved_in_group(admit: &Admit, reached: &Reached, responses: bool) -> Optio
                 .model_list
                 .iter()
                 .filter(|model| model.model_name == group)
-                .find_map(|model| deployment_for(model, responses).into_iter().next())
+                .find_map(|model| deployment_for(model, surface).into_iter().next())
         })
         .or_else(|| {
             admit
@@ -131,14 +146,20 @@ fn unserved_in_group(admit: &Admit, reached: &Reached, responses: bool) -> Optio
                 .iter()
                 .filter(|(deployed, _)| deployed == group)
                 .find_map(|(_, provider)| match provider {
-                    Ok(LlmProviders::Openai) if responses => None,
-                    Ok(provider) if !responses && MESSAGES_PROVIDERS.contains(provider) => None,
+                    Ok(LlmProviders::Openai) if surface == Surface::Responses => None,
+                    Ok(LlmProviders::VertexAi) if surface == Surface::Chat => None,
+                    Ok(provider)
+                        if surface == Surface::Messages
+                            && MESSAGES_PROVIDERS.contains(provider) =>
+                    {
+                        None
+                    }
                     Ok(provider) => Some(of_provider(provider.into())),
                     Err(unlisted) => Some(of_provider(unlisted)),
                 })
         })
         .or_else(|| {
-            if responses {
+            if surface != Surface::Messages {
                 return None;
             }
             admit
@@ -337,7 +358,7 @@ fn params(params: &LitellmParams) -> Vec<Box<str>> {
     .collect()
 }
 
-fn deployment_for(model: &Model, responses: bool) -> Vec<Box<str>> {
+fn deployment_for(model: &Model, surface: Surface) -> Vec<Box<str>> {
     let Model {
         model_name: _,
         written_params: _,
@@ -349,8 +370,9 @@ fn deployment_for(model: &Model, responses: bool) -> Vec<Box<str>> {
     params(litellm_params)
         .into_iter()
         .chain(
-            (responses && litellm_params.extra.contains_key("additional_drop_params"))
-                .then(|| "model_list.litellm_params.additional_drop_params".into()),
+            (surface != Surface::Messages
+                && litellm_params.extra.contains_key("additional_drop_params"))
+            .then(|| "model_list.litellm_params.additional_drop_params".into()),
         )
         .chain(other(
             "model_list.model_info.",
@@ -359,7 +381,8 @@ fn deployment_for(model: &Model, responses: bool) -> Vec<Box<str>> {
                     && OFF_BY_DEFAULT_MODEL_INFO.contains(&key.as_str());
                 let served_mode = key == MODE
                     && value.as_str().is_some_and(|mode| {
-                        SERVED_MODES.contains(&mode) || (responses && mode == "responses")
+                        SERVED_MODES.contains(&mode)
+                            || (surface == Surface::Responses && mode == "responses")
                     });
                 (!off && !served_mode).then_some(key)
             }),

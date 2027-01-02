@@ -29,9 +29,11 @@ use crate::{
 pub async fn create<H: Host>(Checked { call, body }: Checked<H, JsonObject>) -> Response {
     if let Ok(JsonObject(body)) = &body {
         record::write(|entries| {
-            entries
-                .logged_request
-                .record_responses_body(body, call.gateway.max_base64_length_for_logging)
+            entries.logged_request.record_openai_body(
+                body,
+                "input",
+                call.gateway.max_base64_length_for_logging,
+            )
         });
     }
     serve::run(&call, body.map(|JsonObject(body)| body), |body| {
@@ -219,6 +221,7 @@ fn usage(value: &Value) -> Option<Counts> {
         output_tokens: Some(used.output_tokens),
         cache_read_input_tokens: Some(details.cached_tokens),
         cache_creation_input_tokens: Some(details.cache_write_tokens),
+        reasoning_tokens: None,
     })
 }
 

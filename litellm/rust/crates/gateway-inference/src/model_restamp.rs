@@ -53,6 +53,7 @@ pub(crate) enum Stamp {
     Never,
     /// The event's data, naming the model it was asked to.
     Now(String),
+    Again(String),
 }
 
 /// Reads the data of one event of a route's stream, given the model the stream has to report.
@@ -135,6 +136,7 @@ fn read(block: SseBlock, requested: &str, stamp: StampEvent) -> (SseBlock, bool)
         Stamp::Later => (block, false),
         Stamp::Never => (block, true),
         Stamp::Now(data) => (block.with_data(&data), true),
+        Stamp::Again(data) => (block.with_data(&data), false),
     }
 }
 

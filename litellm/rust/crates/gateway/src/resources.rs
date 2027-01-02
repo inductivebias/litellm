@@ -17,8 +17,14 @@ use litellm_secrets::SecretResolver;
 
 use crate::Error;
 
-pub(crate) static PROVIDERS: LazyLock<HashMap<&str, bool>> =
-    LazyLock::new(|| HashMap::from([("openai", true), ("anthropic", true), ("bedrock", true)]));
+pub(crate) static PROVIDERS: LazyLock<HashMap<&str, bool>> = LazyLock::new(|| {
+    HashMap::from([
+        ("openai", true),
+        ("anthropic", true),
+        ("bedrock", true),
+        ("vertex_ai", true),
+    ])
+});
 
 /// What inference, Redis and the database are all built from, made once per config.
 #[derive(Clone)]

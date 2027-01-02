@@ -17,6 +17,8 @@ pub struct ChatCompletionToolCallChunk {
     pub tool_type: String,
     pub function: ChatCompletionToolCallFunctionChunk,
     pub index: i64,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[macro_rules_attribute::apply(crate::wire_type)]
@@ -111,6 +113,8 @@ pub struct ChatCompletionsChoiceMessage {
     pub reasoning_content: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking_blocks: Option<Vec<ChatCompletionThinkingBlock>>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[macro_rules_attribute::apply(crate::wire_type)]
@@ -122,15 +126,16 @@ pub struct ChatCompletionsChoice {
 
 /// The normalized response handed back to the host.
 ///
-/// There is deliberately no `id`: Python mints the `chatcmpl-…` id on the
-/// `ModelResponse` it already created, and echoing the provider's own id here
-/// would change it. Pinned by `response_carries_no_id` in the Anthropic chat transformation tests.
+/// Translated providers leave `extra` empty so their existing host still mints the ID.
+/// Providers already speaking Chat Completions preserve their ID and other wire extensions.
 #[macro_rules_attribute::apply(crate::wire_type)]
 pub struct ChatCompletionsResponse {
     pub created: u64,
     pub model: String,
     pub choices: Vec<ChatCompletionsChoice>,
     pub usage: ChatCompletionsUsage,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
 }
 
 #[cfg(test)]

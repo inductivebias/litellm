@@ -229,12 +229,14 @@ impl BaseConfig for AmazonConverseConfig {
         };
 
         Ok(ChatCompletionsResponse {
+            extra: Default::default(),
             created: unix_now(),
             // Converse echoes no model id, so Python reports the requested one.
             model: model.to_string(),
             choices: vec![ChatCompletionsChoice {
                 index: 0,
                 message: ChatCompletionsChoiceMessage {
+                    extra: Default::default(),
                     role: "assistant".to_string(),
                     // Converse assigns the joined string unconditionally, so an
                     // empty response is `""` here and not `None` as it is on
